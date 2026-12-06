@@ -55,3 +55,40 @@ law capacity_conservation:
   for rem: Nat
   Le(need, reserve_add_sub(need, rem))
 
+# 3. Phase 1 Invariants: Schema Version Monotonicity, Throttle Bound & Append-Only Origin Deletion
+# Law S1 (Schema Migration Monotonicity): Applying a positive step delta > 0 never decreases schema_version.
+def apply_migration(ver: Nat, delta: Nat) -> Nat:
+  Nat.add(ver, delta)
+
+law schema_monotonic:
+  for ver: Nat
+  for delta: Nat
+  Le(ver, apply_migration(ver, delta))
+
+# Law T1 (Throttle Counter Bound): A throttle window of limit = used + remaining has used <= limit.
+def throttle_total(used: Nat, remaining: Nat) -> Nat:
+  Nat.add(used, remaining)
+
+law throttle_never_exceeds_limit:
+  for used: Nat
+  for remaining: Nat
+  Le(used, throttle_total(used, remaining))
+
+# Law O1 (Append-Only VM Origin Deletion): Once deleted (Some{ts}), a second delete attempt cannot overwrite the first timestamp.
+type DeletedState is Data:
+  Live{}
+  Deleted{at: Nat}
+
+def mark_origin_deleted(state: DeletedState, ts: Nat) -> DeletedState:
+  match state:
+    case Live{}:
+      Deleted{ts}
+    case Deleted{existing}:
+      Deleted{existing}
+
+law origin_delete_write_once:
+  for at: Nat
+  for second_ts: Nat
+  {mark_origin_deleted(Deleted{at}, second_ts) == Deleted{at} : DeletedState}
+
+

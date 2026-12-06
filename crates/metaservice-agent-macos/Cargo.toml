@@ -12,6 +12,32 @@ path = "src/main.rs"
 [dependencies]
 agent-common = { path = "../agent-common" }
 ms-core = { path = "../ms-core" }
+axum.workspace = true
 tokio.workspace = true
+tower.workspace = true
+http-body-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+subtle.workspace = true
+rand.workspace = true
+regex.workspace = true
+flate2.workspace = true
+tar.workspace = true
+libc.workspace = true
+plist.workspace = true
+reqwest.workspace = true
+chrono.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mach2.workspace = true
+core-foundation.workspace = true
+core-foundation-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true

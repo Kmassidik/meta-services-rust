@@ -11,5 +11,20 @@ path = "src/main.rs"
 
 [dependencies]
 ms-core = { path = "../ms-core" }
+root-core = { path = "../root-core" }
+tokio.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+flate2.workspace = true
+tar.workspace = true
+zeroize.workspace = true
+url.workspace = true
+libc.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+axum.workspace = true

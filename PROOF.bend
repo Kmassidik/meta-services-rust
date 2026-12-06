@@ -39,3 +39,13 @@ def Laws.cursor_window_associative(cursor, w1, w2):
 def Laws.capacity_conservation(need, rem):
   le_add_right(need, rem)
 
+def Laws.schema_monotonic(ver, delta):
+  le_add_right(ver, delta)
+
+def Laws.throttle_never_exceeds_limit(used, remaining):
+  le_add_right(used, remaining)
+
+def Laws.origin_delete_write_once(at, second_ts):
+  {==}
+
+
