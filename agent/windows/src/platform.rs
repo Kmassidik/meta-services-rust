@@ -108,7 +108,7 @@ fn run_server(config: &Config) {
 
 fn specs_to_budget_input() -> (u64, u64) {
     // RAM and disk totals come from the fresh reading in facts; the budget only needs the shape.
-    let reading = facts::read_machine().unwrap_or_else(|| crate::live_space::Reading { ram_total_mb: specs_ram(), disk_total_gb: 1, disk_available_gb: 1 });
+    let reading = facts::read_machine().unwrap_or_else(|| crate::live_space::Reading { ram_total_mb: specs_ram(), ram_available_mb: specs_ram() / 2, disk_total_gb: 1, disk_available_gb: 1 });
     (reading.ram_total_mb, reading.disk_total_gb)
 }
 

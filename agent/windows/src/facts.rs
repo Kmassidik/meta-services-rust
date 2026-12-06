@@ -33,7 +33,12 @@ fn root_disk() -> Option<(u64, u64)> {
 pub fn read_machine() -> Option<Reading> {
     let system = System::new_with_specifics(RefreshKind::new().with_memory(MemoryRefreshKind::new().with_ram()));
     let (disk_total_gb, disk_available_gb) = root_disk()?;
-    Some(Reading { ram_total_mb: system.total_memory() / BYTES_PER_MB, disk_total_gb, disk_available_gb })
+    Some(Reading {
+        ram_total_mb: system.total_memory() / BYTES_PER_MB,
+        ram_available_mb: system.available_memory() / BYTES_PER_MB,
+        disk_total_gb,
+        disk_available_gb,
+    })
 }
 
 /// The GPU details asked first. A driver too old to know one of these fields refuses the whole question, so the helper then asks for the name and memory only.

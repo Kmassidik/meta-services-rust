@@ -3,8 +3,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
-export const rootBinary = join(repo, 'control-plane/arm64/.build/debug/metaservice-root')
-export const agentBinary = join(repo, 'agent/macos/.build/debug/metaservice-agent')
+export const rootBinary = process.env.ROOT_BIN ?? join(repo, 'target/debug/metaservice-root')
+export const agentBinary = process.env.AGENT_BIN ?? join(repo, 'target/debug/metaservice-agent')
 /** The built panel the Root serves; set PANEL_DIST to test a build made somewhere else. */
 export const panelDist = process.env.PANEL_DIST ?? join(repo, 'frontend/dist')
 export const fakesDir = join(repo, 'contract/root_tests/fakes')

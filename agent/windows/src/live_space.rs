@@ -6,6 +6,7 @@ use std::sync::Mutex;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reading {
     pub ram_total_mb: u64,
+    pub ram_available_mb: u64,
     pub disk_total_gb: u64,
     pub disk_available_gb: u64,
 }
@@ -61,7 +62,7 @@ mod tests {
     }
 
     fn reading(ram: u64, disk: u64) -> Option<Reading> {
-        Some(Reading { ram_total_mb: ram, disk_total_gb: disk, disk_available_gb: disk / 2 })
+        Some(Reading { ram_total_mb: ram, ram_available_mb: ram / 2, disk_total_gb: disk, disk_available_gb: disk / 2 })
     }
 
     const RAM: u64 = 65536;

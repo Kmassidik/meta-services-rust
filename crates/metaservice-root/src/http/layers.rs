@@ -1,12 +1,12 @@
 //! Middleware, outermost first: security headers, client address, error mapping.
 
-use super::failure::{error_body, JSON_TYPE};
+use super::failure::{error_body, ApiFailure, JSON_TYPE};
 use crate::state::AppState;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use root_core::ClientAddress;
 use std::net::SocketAddr;
 
@@ -14,6 +14,7 @@ pub const API_POLICY: &str = "default-src 'none'; frame-ancestors 'none'";
 pub const HSTS_VALUE: &str = "max-age=31536000";
 pub const UNKNOWN_PEER: &str = "unknown";
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
+pub const MAX_HEADER_BYTES: usize = 64 * 1024;
 const CSP: &str = "content-security-policy";
 const HSTS: &str = "strict-transport-security";
 const CONTRACT: &str = "x-metaservice-contract";
@@ -97,4 +98,30 @@ pub async fn error_mapping(request: Request, next: Next) -> Response {
     *mapped.status_mut() = mapped_status;
     mapped.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON_TYPE));
     mapped
+}
+
+/// Refuses requests with huge headers (> 64 KiB) or declared Content-Length > 64 KiB before route dispatch.
+pub async fn request_limits(request: Request, next: Next) -> Response {
+    let declared = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    if declared.is_some_and(|len| len > MAX_BODY_BYTES as u64) {
+        return ApiFailure::too_large().into_response();
+    }
+    let header_bytes: usize = request
+        .headers()
+        .iter()
+        .map(|(k, v)| k.as_str().len() + v.as_bytes().len() + 4)
+        .sum();
+    if header_bytes > MAX_HEADER_BYTES {
+        return ApiFailure::new(
+            StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            "too_large",
+            "request headers too large",
+        )
+        .into_response();
+    }
+    next.run(request).await
 }

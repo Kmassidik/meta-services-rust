@@ -5,4 +5,6 @@ pub mod leave;
 pub mod operator_routes;
 
 pub use api_error::ApiError;
-pub use operator_routes::{operator_router, OperatorService};
+pub use operator_routes::{
+    operator_read_router, operator_router, operator_write_router, NoRemovalHooks, OperatorService,
+};

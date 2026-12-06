@@ -1,25 +1,62 @@
 //! Wires services and the two listeners: operator :9100 and agent :9102.
 
 use crate::config::{ConfigError, RootConfig};
-use crate::http::{health_router, with_core_layers};
+use crate::http::guards::{require_operator_read, require_operator_write};
+use crate::http::{health_router, with_core_layers_stateless};
 use crate::setup_gate::SetupGate;
 use crate::state::{AppState, Services, SECRET_KEY_FILE};
 use crate::{
-    apps, auth_routes, bundle_routes, external_services, helper_update, images_routes, join_share,
-    machine_settings_routes, machines, mcp, monitor, notification_routes, office, origin_routes,
-    remote, sandboxes, security, ssh_key_service, storage, terminal, ui_routes, workloads,
+    agent_routes, apps, auth_routes, bundle_routes, external_services, helper_update,
+    images_routes, join_share, machine_settings_routes, machines, mcp, monitor,
+    notification_routes, office, origin_routes, remote, sandboxes, security, ssh_key_service,
+    storage, terminal, ui_routes, workloads,
 };
 use axum::extract::connect_info::IntoMakeServiceWithConnectInfo;
+use axum::middleware::from_fn_with_state;
 use axum::Router;
-use ms_core::{SecretBox, SystemClock};
-use root_store::{Database, Migrations, SecurityDatabase};
+use ms_core::{SecretBox, SystemClock, Throttle};
+use root_store::{Database, EnrollmentStore, Migrations, SecurityDatabase};
 use std::io::ErrorKind;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
+const HELPER_BUILD_PATH: &str = "state/agent-builds/metaservice-agent";
+
+fn operator_service(state: &AppState) -> Arc<machines::OperatorService> {
+    Arc::new(machines::OperatorService {
+        machines: state.machines.clone(),
+        remote_machines: state.remote_machines.clone(),
+        enrollments: EnrollmentStore::new(state.database.clone()),
+        audit: state.audit.clone(),
+        clock: state.clock.clone(),
+        removed: Arc::new(machines::NoRemovalHooks),
+    })
+}
+
+fn agent_service(state: &AppState) -> Arc<agent_routes::AgentService> {
+    Arc::new(agent_routes::AgentService {
+        machines: state.machines.clone(),
+        enrollments: EnrollmentStore::new(state.database.clone()),
+        audit: state.audit.clone(),
+        remote_machines: state.remote_machines.clone(),
+        secrets: state.secret_box.clone(),
+        clock: state.clock.clone(),
+        throttle: Throttle::with_clock(state.clock.clone()),
+        hooks: Arc::new(agent_routes::NoHooks),
+        helper_build: PathBuf::from(HELPER_BUILD_PATH),
+    })
+}
+
 pub fn operator_router(state: AppState) -> Router {
+    let op_svc = operator_service(&state);
+    let machine_reads = machines::operator_read_router()
+        .with_state(op_svc.clone())
+        .route_layer(from_fn_with_state(state.clone(), require_operator_read));
+    let machine_writes = machines::operator_write_router()
+        .with_state(op_svc)
+        .route_layer(from_fn_with_state(state.clone(), require_operator_write));
     let routes = health_router()
         .merge(auth_routes::router())
         .merge(notification_routes::router())
@@ -44,16 +81,22 @@ pub fn operator_router(state: AppState) -> Router {
         .merge(mcp::router())
         .merge(sandboxes::api_router())
         .merge(sandboxes::panel_router())
-        .merge(ui_routes::router());
-    with_core_layers(routes, state.clone()).layer(axum::middleware::from_fn_with_state(
+        .merge(ui_routes::router())
+        .with_state(state.clone())
+        .merge(machine_reads)
+        .merge(machine_writes);
+    with_core_layers_stateless(routes, state.clone()).layer(from_fn_with_state(
         state,
         sandboxes::sandbox_port_middleware,
     ))
 }
 
 pub fn agent_router(state: AppState) -> Router {
-    let routes = health_router().merge(bundle_routes::agent_router());
-    with_core_layers(routes, state)
+    let routes = health_router()
+        .merge(bundle_routes::agent_router())
+        .with_state(state.clone())
+        .merge(agent_routes::agent_router().with_state(agent_service(&state)));
+    with_core_layers_stateless(routes, state)
 }
 
 fn refuse(text: String) -> ConfigError {

@@ -11,7 +11,7 @@ from contextlib import contextmanager
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PACKAGE = REPO / "control-plane" / "arm64"
-BINARY = PACKAGE / ".build" / "debug" / "metaservice-root"
+BINARY = pathlib.Path(os.environ["ROOT_BIN"]) if os.environ.get("ROOT_BIN") else REPO / "target" / "debug" / "metaservice-root"
 START_WAIT_SECONDS = 15
 REQUEST_SECONDS = 15
 

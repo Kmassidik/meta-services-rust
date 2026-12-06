@@ -52,6 +52,7 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/v1/host-terminal", get(crate::conpty::host_terminal))
         .route("/v1/workloads", get(list).post(create))
         .route("/v1/workloads/:id/terminal", get(vm_terminal_refused))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), require_token))
         .with_state(app)
 }
 
@@ -91,7 +92,7 @@ async fn stats_route(State(_app): State<Arc<App>>) -> Response {
     let cpu = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1);
     let body = json!({
         "cpu": {"cores": cpu},
-        "ram": {"total_mb": reading.as_ref().map(|r| r.ram_total_mb).unwrap_or(0), "free_mb": reading.as_ref().map(|r| r.disk_available_gb).unwrap_or(0)},
+        "ram": {"total_mb": reading.as_ref().map(|r| r.ram_total_mb).unwrap_or(0), "free_mb": reading.as_ref().map(|r| r.ram_available_mb).unwrap_or(0)},
     });
     Json(body).into_response()
 }
@@ -121,14 +122,19 @@ pub fn error(status: StatusCode, code: &str, message: &str) -> Response {
 }
 
 /// The bearer-token middleware, as on Linux: constant-time compare, lockout for a bad address.
-pub async fn require_token(State(app): State<Arc<App>>, headers: HeaderMap, ConnectInfo(peer): ConnectInfo<SocketAddrInfo>, request: Request, next: Next) -> Response {
+pub async fn require_token(State(app): State<Arc<App>>, headers: HeaderMap, request: Request, next: Next) -> Response {
     let sent = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
     if constant_time_eq(sent, &app.token) {
         return next.run(request).await;
     }
-    let mut bad = app.bad.lock().unwrap();
+    let peer_ip = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddrInfo>>()
+        .map(|ConnectInfo(addr)| addr.ip())
+        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let mut bad = app.bad.lock().unwrap_or_else(|p| p.into_inner());
     let now = Instant::now();
-    let (count, first) = bad.entry(peer.ip()).or_insert((0, now));
+    let (count, first) = bad.entry(peer_ip).or_insert((0, now));
     if now.duration_since(*first) > BAD_TOKEN_WINDOW {
         *count = 0;
         *first = now;
@@ -157,4 +163,58 @@ pub struct StaticSpecs {
     pub cpu_model: Option<String>,
     pub gpu: Vec<Gpu>,
     pub hardware: Option<Hardware>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request as HttpRequest;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    fn test_app() -> Arc<App> {
+        let specs = StaticSpecs { cpu_cores: 4, cpu_model: Some("Test CPU".into()), gpu: vec![], hardware: None };
+        let space = crate::budget::SpaceBudget::new(8192, 100);
+        App::new(specs, "secret-test-token-123456".into(), 3, None, space)
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_requests_return_401() {
+        let app = router(test_app());
+        let req = HttpRequest::builder().uri("/v1/health").body(Body::empty()).unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn wrong_token_returns_401_and_locks_out_after_limit() {
+        let state = test_app();
+        for expected in [StatusCode::UNAUTHORIZED, StatusCode::UNAUTHORIZED, StatusCode::TOO_MANY_REQUESTS] {
+            let req = HttpRequest::builder()
+                .uri("/v1/health")
+                .header(axum::http::header::AUTHORIZATION, "Bearer wrong")
+                .body(Body::empty())
+                .unwrap();
+            let res = router(state.clone()).oneshot(req).await.unwrap();
+            assert_eq!(res.status(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn authenticated_stats_reports_ram_available_mb() {
+        let app = router(test_app());
+        let req = HttpRequest::builder()
+            .uri("/v1/stats")
+            .header(axum::http::header::AUTHORIZATION, "Bearer secret-test-token-123456")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let total = body["ram"]["total_mb"].as_u64().unwrap();
+        let free = body["ram"]["free_mb"].as_u64().unwrap();
+        assert!(free <= total, "free_mb ({free}) should not exceed total_mb ({total})");
+    }
 }

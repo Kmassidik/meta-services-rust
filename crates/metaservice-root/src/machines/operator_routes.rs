@@ -6,7 +6,7 @@ use super::ApiError;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
 use ms_core::{iso8601_utc, Clock};
 use root_core::CreateEnrollmentRequest;
@@ -44,11 +44,20 @@ pub struct OperatorService {
 }
 
 pub fn operator_router() -> Router<Arc<OperatorService>> {
+    operator_read_router().merge(operator_write_router())
+}
+
+pub fn operator_read_router() -> Router<Arc<OperatorService>> {
     Router::new()
         .route("/api/machines", get(list_machines))
-        .route("/api/machines/:id", get(get_machine).delete(remove_machine))
-        .route("/api/enrollments", post(create_enrollment))
+        .route("/api/machines/:id", get(get_machine))
         .route("/api/audit", get(list_audit))
+}
+
+pub fn operator_write_router() -> Router<Arc<OperatorService>> {
+    Router::new()
+        .route("/api/machines/:id", delete(remove_machine))
+        .route("/api/enrollments", post(create_enrollment))
 }
 
 fn internal<E>(_: E) -> ApiError {

@@ -19,6 +19,8 @@ use std::sync::Arc;
 
 pub const ENROLL_PER_MINUTE: usize = 10;
 const ENROLL_WINDOW_SECONDS: f64 = 60.0;
+const BAD_TOKEN_LIMIT: usize = 10;
+const BAD_TOKEN_WINDOW_SECONDS: f64 = 60.0;
 const BEARER_PREFIX: &str = "Bearer ";
 pub const BUILD_HEADER: &str = "X-Helper-Build";
 
@@ -107,14 +109,23 @@ async fn enroll(
     Ok(Json(reply).into_response())
 }
 
-/// Resolves the machine id behind a `Bearer` machine token.
-fn machine_from(svc: &AgentService, headers: &HeaderMap) -> Result<String, ApiError> {
+/// Resolves the machine id behind a `Bearer` machine token, locking out addresses with too many bad tokens.
+fn machine_from(svc: &AgentService, headers: &HeaderMap, ip: &str) -> Result<String, ApiError> {
+    let lock_key = format!("badtoken:{ip}");
+    if svc.throttle.is_full(&lock_key, BAD_TOKEN_LIMIT) {
+        return Err(ApiError::too_many());
+    }
     let header = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
-    let token = header
-        .and_then(|h| h.strip_prefix(BEARER_PREFIX))
-        .ok_or_else(|| ApiError::unauthorized("machine token required"))?;
+    let Some(token) = header.and_then(|h| h.strip_prefix(BEARER_PREFIX)) else {
+        svc.throttle.allow(&lock_key, BAD_TOKEN_LIMIT, BAD_TOKEN_WINDOW_SECONDS);
+        return Err(ApiError::unauthorized("machine token required"));
+    };
     let found = svc.machines.authenticate(&Tokens::sha256_hex(token)).map_err(internal)?;
-    found.ok_or_else(|| ApiError::unauthorized("unknown machine token"))
+    let Some(machine) = found else {
+        svc.throttle.allow(&lock_key, BAD_TOKEN_LIMIT, BAD_TOKEN_WINDOW_SECONDS);
+        return Err(ApiError::unauthorized("unknown machine token"));
+    };
+    Ok(machine)
 }
 
 /// A machine reporting through its SSH tunnel arrives from loopback: its recorded address stays.
@@ -129,21 +140,26 @@ async fn heartbeat(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    let machine = machine_from(&svc, &headers)?;
+    let ip = remote_ip(&addr);
+    let machine = machine_from(&svc, &headers, &ip)?;
     root_core::HeartbeatRequest::parse(&body).map_err(|e| ApiError::bad_request(e.message))?;
     let beat: root_store::HeartbeatRequest =
         serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("heartbeat shape refused"))?;
-    let ip = reported_address(&svc, &machine, &remote_ip(&addr));
+    let reported = reported_address(&svc, &machine, &ip);
     svc.machines
-        .record_heartbeat(&machine, &beat, ip.as_deref(), svc.clock.now_secs())
+        .record_heartbeat(&machine, &beat, reported.as_deref(), svc.clock.now_secs())
         .map_err(internal)?;
     svc.hooks.apply_pending_ssh_keys(&machine);
     svc.hooks.start_pending_apps(&machine);
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn build(State(svc): State<Arc<AgentService>>, headers: HeaderMap) -> Result<Response, ApiError> {
-    machine_from(&svc, &headers)?;
+async fn build(
+    State(svc): State<Arc<AgentService>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    machine_from(&svc, &headers, &remote_ip(&addr))?;
     let bytes = tokio::fs::read(&svc.helper_build).await.map_err(|_| ApiError::not_found())?;
     let digest = Tokens::sha256_hex(&bytes);
     let response = Response::builder()

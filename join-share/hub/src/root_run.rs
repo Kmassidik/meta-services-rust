@@ -186,24 +186,36 @@ fn marker(wg_name: &str) -> PathBuf {
     Path::new(ROOT_RUN_DIR).join(format!("{PF_MARKER_PREFIX}{wg_name}"))
 }
 
-/// Turns pf on only if it is off (remembering that), then loads our one anchor.
+/// Loads firewall rules: macOS `pfctl` anchor or Linux `nftables` table.
 fn pf_load(wg_name: &str, anchor: &str, parent_port: u16, iface: Option<String>) -> Result<String, String> {
-    let rules = firewall::anchor_rules(&iface.unwrap_or_else(|| wg_name.to_string()), &installed_net(wg_name)?, parent_port);
-    if run("pfctl", &["-s", "info"], None)?.contains("Status: Disabled") {
-        run("pfctl", &["-e"], None)?;
-        fs::write(marker(wg_name), "").map_err(|e| format!("cannot write pf marker: {e}"))?;
+    let real_iface = iface.unwrap_or_else(|| wg_name.to_string());
+    let net = installed_net(wg_name)?;
+    if cfg!(target_os = "macos") {
+        let rules = firewall::anchor_rules(&real_iface, &net, parent_port);
+        if run("pfctl", &["-s", "info"], None)?.contains("Status: Disabled") {
+            run("pfctl", &["-e"], None)?;
+            fs::write(marker(wg_name), "").map_err(|e| format!("cannot write pf marker: {e}"))?;
+        }
+        return run("pfctl", &["-a", anchor, "-f", "-"], Some(&rules));
     }
-    run("pfctl", &["-a", anchor, "-f", "-"], Some(&rules))
+    let sysctl_key = format!("net.ipv4.conf.{real_iface}.route_localnet=1");
+    run("sysctl", &["-w", &sysctl_key], None)?;
+    let rules = firewall::nft_rules(anchor, &real_iface, &net, parent_port);
+    run("nft", &["-f", "-"], Some(&rules))
 }
 
 fn pf_unload(wg_name: &str, anchor: &str) -> Result<String, String> {
-    run("pfctl", &["-a", anchor, "-F", "all"], None)?;
-    if !marker(wg_name).exists() {
+    if cfg!(target_os = "macos") {
+        run("pfctl", &["-a", anchor, "-F", "all"], None)?;
+        if !marker(wg_name).exists() {
+            return Ok(String::new());
+        }
+        run("pfctl", &["-d"], None)?;
+        fs::remove_file(marker(wg_name)).map_err(|e| format!("cannot remove pf marker: {e}"))?;
         return Ok(String::new());
     }
-    run("pfctl", &["-d"], None)?;
-    fs::remove_file(marker(wg_name)).map_err(|e| format!("cannot remove pf marker: {e}"))?;
-    Ok(String::new())
+    let rules = firewall::nft_unload_rules(anchor);
+    run("nft", &["-f", "-"], Some(&rules))
 }
 
 /// `wg show latest-handshakes` lines become the JSON the hub parses.

@@ -130,6 +130,7 @@ pub async fn require_operator_read(
     next: Next,
 ) -> Result<Response, ApiFailure> {
     let caller = operator_read(&state, request.headers())?;
+    request.extensions_mut().insert(crate::machines::operator_routes::Operator(caller.name.clone()));
     request.extensions_mut().insert(caller);
     Ok(next.run(request).await)
 }
@@ -141,6 +142,7 @@ pub async fn require_operator_write(
     next: Next,
 ) -> Result<Response, ApiFailure> {
     let caller = operator_write(&state, request.headers())?;
+    request.extensions_mut().insert(crate::machines::operator_routes::Operator(caller.name.clone()));
     request.extensions_mut().insert(caller);
     Ok(next.run(request).await)
 }
