@@ -1,24 +1,41 @@
 //! Shared services: what every route group reads. Other modules compose on top of this.
 
 use crate::agent_client::AgentClient;
+use crate::apps::AppService;
 use crate::bundle_service::{BundleInstaller, NoopBundleInstaller};
 use crate::config::RootConfig;
+use crate::external_services::ExternalServicesService;
 use crate::helper_update::HelperUpdateService;
 use crate::join_share::JoinShareHub;
+use crate::mcp::McpService;
+use crate::monitor::{LatencyService, NetUsageCollector, SharedReadings, StatsHistory};
+use crate::office::{OfficeBandwidthService, OfficeSnmpTarget};
 use crate::remote::install_service::RemoteInstallParts;
 use crate::remote::{
     AgentBuildOffers, RemoteFixService, RemoteInstallService, RemoteService, RemoteSsh, SshBins,
     SshHelperUpdater, TunnelPorts, TunnelSupervisor,
 };
+use crate::sandboxes::SandboxService;
+use crate::security::SecurityService;
 use crate::setup_gate::SetupGate;
 use crate::ssh_key_service::SshKeyService;
+use crate::terminal::TerminalService;
+use crate::workloads::{GpuCheckService, WorkloadParts, WorkloadService};
 use ms_core::{Clock, SecretBox, Throttle};
-use root_store::{
-    AdminStore, AuditStore, BundleStore, ChatAccessStore, CommandStore, Database, EnrollmentStore,
-    MachineSettingsStore, MachineStore, NotificationStore, RemoteKeyStore, RemoteMachineStore,
-    SessionStore, SshKeyStore, VmOriginStore,
+use root_store::mcp_store::{
+    McpActivityStore, McpPeopleStore, McpRequestStore, McpTokenStore, McpWorkloadStore,
 };
-use std::path::PathBuf;
+use root_store::sandboxes_store::{
+    ApiKeyStore, SandboxPortStore, SandboxStore, SandboxUsageStore, TeamStore,
+};
+use root_store::security_store::{SecurityNotifierStore, SecurityStore};
+use root_store::telemetry_store::{LatencyStore, NetMinuteStore, OfficeMinuteStore};
+use root_store::{
+    AdminStore, AppStateStore, AuditStore, BundleStore, ChatAccessStore, CommandStore, Database,
+    EnrollmentStore, GpuBookingStore, MachineSettingsStore, MachineStore, NotificationStore,
+    RemoteKeyStore, RemoteMachineStore, SecurityDatabase, SessionStore, SshKeyStore, VmOriginStore,
+};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub const SECRET_KEY_FILE: &str = "secret.key";
@@ -54,6 +71,19 @@ pub struct Services {
     pub remote: RemoteService,
     pub remote_fix: RemoteFixService,
     pub remote_installs: Arc<RemoteInstallService>,
+    pub apps: AppService,
+    pub external_services: ExternalServicesService,
+    pub gpu_check: GpuCheckService,
+    pub workloads: WorkloadService,
+    pub terminal: Arc<TerminalService>,
+    pub shared_readings: SharedReadings,
+    pub stats_history: StatsHistory,
+    pub latency: LatencyService,
+    pub net_usage: NetUsageCollector,
+    pub office: OfficeBandwidthService,
+    pub security: SecurityService,
+    pub mcp: McpService,
+    pub sandboxes: SandboxService,
 }
 
 pub type AppState = Arc<Services>;
@@ -185,6 +215,112 @@ impl Services {
             config.join_share_admin_url.clone(),
             config.join_share_admin_key_file.clone(),
         );
+        let app_store = AppStateStore::new(database.clone());
+        let gpu_bookings = GpuBookingStore::new(database.clone());
+        let apps = AppService::new(
+            machines.clone(),
+            app_store,
+            audit.clone(),
+            agent_client.clone(),
+            clock.clone(),
+        );
+        let external_services = ExternalServicesService::new(
+            machines.clone(),
+            commands.clone(),
+            audit.clone(),
+            agent_client.clone(),
+            clock.clone(),
+        );
+        let gpu_check = GpuCheckService::new(
+            machines.clone(),
+            agent_client.clone(),
+            Throttle::with_clock(clock.clone()),
+            clock.clone(),
+        );
+        let workloads = WorkloadService::new(WorkloadParts {
+            machines: machines.clone(),
+            commands: commands.clone(),
+            audit: audit.clone(),
+            client: agent_client.clone(),
+            clock: clock.clone(),
+            ssh_keys: SshKeyStore::new(database.clone()),
+            apps: apps.clone(),
+            gpu_bookings,
+            origins: origins.clone(),
+        });
+        let terminal = Arc::new(TerminalService::new(
+            machines.clone(),
+            audit.clone(),
+            clock.clone(),
+            agent_client.clone(),
+            tunnel_ports.clone(),
+        ));
+        let root_db_path = Path::new(&config.database_path);
+        let telemetry_conn = root_store::telemetry_store::open_conn(root_db_path)
+            .or_else(|_| root_store::telemetry_store::open_conn(Path::new(":memory:")))
+            .expect("open telemetry sqlite connection");
+        let sec_path = SecurityDatabase::path_besides(root_db_path);
+        let security_store = if config.database_path == ":memory:" {
+            SecurityStore::open_in_memory().expect("open in-memory security store")
+        } else {
+            SecurityStore::open(&sec_path)
+                .or_else(|_| SecurityStore::open_in_memory())
+                .expect("open security store")
+        };
+        let latency_store = LatencyStore::new(telemetry_conn.clone());
+        let net_minute_store = NetMinuteStore::new(telemetry_conn.clone());
+        let office_minute_store = OfficeMinuteStore::new(telemetry_conn.clone());
+        let security_notifier = SecurityNotifierStore::new(telemetry_conn.clone());
+
+        let mcp = McpService {
+            people: McpPeopleStore::new(telemetry_conn.clone()),
+            tokens: McpTokenStore::new(telemetry_conn.clone()),
+            workloads: McpWorkloadStore::new(telemetry_conn.clone()),
+            requests: McpRequestStore::new(telemetry_conn.clone()),
+            activity: McpActivityStore::new(telemetry_conn.clone()),
+            machines: machines.clone(),
+            commands: commands.clone(),
+            audit: audit.clone(),
+            agent_client: agent_client.clone(),
+            clock: clock.clone(),
+            public_base_url: config.public_base_url.clone(),
+        };
+        let sandboxes = SandboxService {
+            teams: TeamStore::new(telemetry_conn.clone()),
+            api_keys: ApiKeyStore::new(telemetry_conn.clone()),
+            sandboxes: SandboxStore::new(telemetry_conn.clone()),
+            usage: SandboxUsageStore::new(telemetry_conn.clone()),
+            ports: SandboxPortStore::new(telemetry_conn),
+            machines: machines.clone(),
+            audit: audit.clone(),
+            agent_client: agent_client.clone(),
+            secret_box: secret_box.clone(),
+            clock: clock.clone(),
+            sandbox_domain: config.sandbox_domain.clone(),
+        };
+
+        let shared_readings = SharedReadings::new(machines.clone(), agent_client.clone(), clock.clone());
+        let stats_history = StatsHistory::new(config.history_interval_seconds);
+        let latency = LatencyService::new(
+            machines.clone(),
+            latency_store,
+            agent_client.clone(),
+            clock.clone(),
+        );
+        let net_usage = NetUsageCollector::new(machines.clone(), net_minute_store, clock.clone());
+        let office = OfficeBandwidthService::new(
+            OfficeSnmpTarget::from_env(),
+            office_minute_store,
+            clock.clone(),
+        );
+        let security = SecurityService::new(
+            machines.clone(),
+            security_store,
+            security_notifier,
+            agent_client.clone(),
+            clock.clone(),
+            config.security_poll_seconds,
+        );
 
         Self {
             config,
@@ -216,6 +352,19 @@ impl Services {
             remote,
             remote_fix,
             remote_installs,
+            apps,
+            external_services,
+            gpu_check,
+            workloads,
+            terminal,
+            shared_readings,
+            stats_history,
+            latency,
+            net_usage,
+            office,
+            security,
+            mcp,
+            sandboxes,
         }
     }
 

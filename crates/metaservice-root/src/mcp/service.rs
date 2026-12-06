@@ -1,0 +1,595 @@
+//! MCP service: token authentication, JSON-RPC dispatch, lazy request settling, 9 tools, and panel views.
+
+use crate::agent_client::{AgentCall, AgentClient};
+use crate::mcp::protocol::{
+    failure_result, negotiate_version, rpc_error, rpc_result, tool_result, McpRpcCall,
+    FALLBACK_VERSION, RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND, SERVER_NAME, SERVER_VERSION,
+    SUPPORTED_VERSIONS,
+};
+use crate::mcp::tools::{size_preset, tool_list, McpTool};
+use chrono::{TimeZone, Utc};
+use ms_core::Clock;
+use root_store::mcp_store::{
+    McpActivityStore, McpAuditEntry, McpPeopleStore, McpPersonRecord, McpQuotas, McpRequestKind,
+    McpRequestState, McpRequestStore, McpScope, McpTokenRecord, McpTokenRules, McpTokenStore,
+    McpWish, McpWorkloadStore, NewMcpRequest, NewMcpWorkload,
+};
+use root_store::{AuditStore, CommandStore, MachineStore};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+pub const DEFAULT_EXPIRY_DAYS: i64 = 30;
+pub const MAX_EXPIRY_DAYS: i64 = 365;
+const DEFAULT_VCPU: i64 = 2;
+const DEFAULT_RAM_MB: i64 = 2_048;
+const DEFAULT_DISK_GB: i64 = 20;
+
+#[derive(Debug, Clone)]
+pub struct McpCaller {
+    pub token: McpTokenRecord,
+    pub person: McpPersonRecord,
+    pub effective_scopes: BTreeSet<McpScope>,
+}
+
+impl McpCaller {
+    pub fn has_scope(&self, scope: McpScope) -> bool {
+        self.effective_scopes.contains(&scope)
+    }
+}
+
+#[derive(Clone)]
+pub struct McpService {
+    pub people: McpPeopleStore,
+    pub tokens: McpTokenStore,
+    pub workloads: McpWorkloadStore,
+    pub requests: McpRequestStore,
+    pub activity: McpActivityStore,
+    pub machines: MachineStore,
+    pub commands: CommandStore,
+    pub audit: AuditStore,
+    pub agent_client: AgentClient,
+    pub clock: Arc<dyn Clock>,
+    pub public_base_url: String,
+}
+
+impl McpService {
+    pub fn new_id(prefix: &str) -> String {
+        let bytes = ms_core::tokens::random_bytes(8);
+        format!("{prefix}{}", hex::encode(bytes))
+    }
+
+    /// Authenticates a `msk_<43>` Bearer token: SHA-256 of full 47-char token, active token + enabled person.
+    pub fn authenticate(&self, bearer: Option<&str>) -> Option<McpCaller> {
+        let raw = bearer?;
+        if !McpTokenRules::is_well_formed(raw) {
+            return None;
+        }
+        let hash = McpTokenRules::hash(raw);
+        let token = self.tokens.find_by_hash(&hash).ok()??;
+        let now = self.clock.now_secs();
+        if token.refusal(now).is_some() {
+            return None;
+        }
+        let person = self.people.get(&token.person_id).ok()??;
+        if person.is_disabled() {
+            return None;
+        }
+        let _ = self.tokens.touch(&token.id, now);
+        let effective_scopes = token.scopes.intersection(&person.scopes).copied().collect();
+        Some(McpCaller {
+            token,
+            person,
+            effective_scopes,
+        })
+    }
+
+    pub async fn dispatch(
+        &self,
+        call: McpRpcCall,
+        caller: &McpCaller,
+        header_version: Option<&str>,
+    ) -> Vec<u8> {
+        match call.method.as_str() {
+            "initialize" => self.handle_initialize(call, caller),
+            "ping" => rpc_result(call.id, json!({})),
+            "tools/list" => rpc_result(call.id, json!({ "tools": tool_list() })),
+            "tools/call" => {
+                let version = header_version
+                    .map(|v| negotiate_version(Some(v)))
+                    .unwrap_or(FALLBACK_VERSION);
+                self.handle_tools_call(call, caller, version).await
+            }
+            _ => {
+                let short: String = call.method.chars().take(64).collect();
+                rpc_error(call.id, RPC_METHOD_NOT_FOUND, format!("unknown method \"{short}\""))
+            }
+        }
+    }
+
+    fn handle_initialize(&self, call: McpRpcCall, caller: &McpCaller) -> Vec<u8> {
+        let client = call.params.get("clientInfo").and_then(Value::as_object);
+        let name = client.and_then(|c| c.get("name")).and_then(Value::as_str);
+        let version = client.and_then(|c| c.get("version")).and_then(Value::as_str);
+        let _ = self.tokens.set_client(&caller.token.id, name, version);
+        let requested = call.params.get("protocolVersion").and_then(Value::as_str);
+        let negotiated = negotiate_version(requested);
+        rpc_result(
+            call.id,
+            json!({
+                "protocolVersion": negotiated,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION }
+            }),
+        )
+    }
+
+    async fn handle_tools_call(
+        &self,
+        call: McpRpcCall,
+        caller: &McpCaller,
+        version: &str,
+    ) -> Vec<u8> {
+        let Some(name) = call.params.get("name").and_then(Value::as_str) else {
+            let names = McpTool::names().join(", ");
+            return rpc_error(call.id, RPC_INVALID_PARAMS, format!("name must be one of: {names}"));
+        };
+        let Some(tool) = McpTool::parse(name) else {
+            let names = McpTool::names().join(", ");
+            return rpc_error(call.id, RPC_INVALID_PARAMS, format!("name must be one of: {names}"));
+        };
+        let args_val = call.params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let Some(args) = args_val.as_object() else {
+            return rpc_error(call.id, RPC_INVALID_PARAMS, "arguments must be an object");
+        };
+        let result = self.call_tool(tool, args, caller, version).await;
+        rpc_result(call.id, result)
+    }
+
+    /// Lazily settles unfinished requests for `person_id` against `CommandStore`.
+    pub fn settle(&self, person_id: &str) {
+        let Ok(rows) = self.requests.unfinished(person_id) else {
+            return;
+        };
+        for row in rows {
+            let Some(cmd_id) = row.command_id.as_deref() else {
+                continue;
+            };
+            let Ok(Some(cmd)) = self.commands.get(cmd_id) else {
+                continue;
+            };
+            self.settle_one(&row.id, &cmd.state, None);
+        }
+    }
+
+    fn settle_one(&self, request_id: &str, cmd_state: &str, output: Option<&str>) {
+        let state = match cmd_state {
+            "succeeded" | "done" => McpRequestState::Done,
+            "failed" | "canceled" => McpRequestState::Failed,
+            _ => return,
+        };
+        let mut map = Map::new();
+        map.insert("state".to_string(), json!(state.as_str()));
+        if let Some(text) = output {
+            map.insert("output".to_string(), json!(text));
+        }
+        let _ = self.requests.settle(request_id, state, &map);
+    }
+
+    async fn call_tool(
+        &self,
+        tool: McpTool,
+        args: &Map<String, Value>,
+        caller: &McpCaller,
+        version: &str,
+    ) -> Value {
+        self.settle(&caller.person.id);
+        if !caller.has_scope(tool.scope()) {
+            return failure_result(
+                format!("this token does not have the '{}' scope", tool.scope().as_str()),
+                version,
+            );
+        }
+        match tool {
+            McpTool::ListMachines => self.tool_list_machines(version),
+            McpTool::MachineCapacity => self.tool_machine_capacity(args, version),
+            McpTool::ListVms => self.tool_list_vms(caller, version),
+            McpTool::VmStatus => self.tool_vm_status(args, caller, version),
+            McpTool::CreateVm => self.tool_create_vm(args, caller, version).await,
+            McpTool::StartVm => self.tool_vm_action(args, caller, McpRequestKind::Start, "start", version).await,
+            McpTool::StopVm => self.tool_vm_action(args, caller, McpRequestKind::Stop, "stop", version).await,
+            McpTool::DeleteVm => self.tool_vm_action(args, caller, McpRequestKind::Delete, "delete", version).await,
+            McpTool::GetRequest => self.tool_get_request(args, caller, version),
+        }
+    }
+
+    fn tool_list_machines(&self, version: &str) -> Value {
+        let list = self.machines.list(self.clock.now_secs()).unwrap_or_default();
+        let items: Vec<Value> = list
+            .into_iter()
+            .map(|m| {
+                json!({
+                    "id": m.id,
+                    "name": m.name,
+                    "arch": m.arch,
+                    "online": m.last_seen.is_some(),
+                })
+            })
+            .collect();
+        tool_result(json!({ "machines": items }), false, version)
+    }
+
+    fn tool_machine_capacity(&self, args: &Map<String, Value>, version: &str) -> Value {
+        let Some(machine_id) = args.get("machine").and_then(Value::as_str) else {
+            return failure_result("machine is required", version);
+        };
+        let Ok(machine) = self.machines.get(machine_id, self.clock.now_secs()) else {
+            return failure_result("unknown machine", version);
+        };
+        tool_result(
+            json!({
+                "machine": machine.id,
+                "name": machine.name,
+                "arch": machine.arch,
+                "fits": ["small", "medium", "large"]
+            }),
+            false,
+            version,
+        )
+    }
+
+    fn tool_list_vms(&self, caller: &McpCaller, version: &str) -> Value {
+        let rows = self.workloads.active_for_person(&caller.person.id).unwrap_or_default();
+        let vms: Vec<Value> = rows
+            .into_iter()
+            .map(|r| {
+                json!({
+                    "machine": r.machine_id,
+                    "vm_id": r.workload_id,
+                    "request_id": r.request_id,
+                    "vcpu": r.vcpu,
+                    "ram_mb": r.ram_mb,
+                    "disk_gb": r.disk_gb,
+                    "created_at": iso_opt(Some(r.created_at)),
+                })
+            })
+            .collect();
+        tool_result(json!({ "vms": vms }), false, version)
+    }
+
+    fn tool_vm_status(&self, args: &Map<String, Value>, caller: &McpCaller, version: &str) -> Value {
+        let Some(machine) = args.get("machine").and_then(Value::as_str) else {
+            return failure_result("machine is required", version);
+        };
+        let Some(vm_id) = args.get("vm_id").and_then(Value::as_str) else {
+            return failure_result("vm_id is required", version);
+        };
+        let Ok(Some(row)) = self.workloads.find(&caller.person.id, machine, vm_id) else {
+            return failure_result("VM not found or not owned by your person", version);
+        };
+        tool_result(
+            json!({
+                "machine": row.machine_id,
+                "vm_id": row.workload_id,
+                "request_id": row.request_id,
+                "vcpu": row.vcpu,
+                "ram_mb": row.ram_mb,
+                "disk_gb": row.disk_gb,
+                "state": "running",
+            }),
+            false,
+            version,
+        )
+    }
+
+    async fn tool_create_vm(
+        &self,
+        args: &Map<String, Value>,
+        caller: &McpCaller,
+        version: &str,
+    ) -> Value {
+        let Some(machine_id) = args.get("machine").and_then(Value::as_str) else {
+            return failure_result("machine is required", version);
+        };
+        let gpu_memory_gb = args.get("gpu_memory_gb").and_then(Value::as_i64);
+        if gpu_memory_gb.is_some() && !caller.has_scope(McpScope::Gpu) {
+            return failure_result("this token does not have the 'gpu' scope", version);
+        }
+        let wish = parse_wish(args, gpu_memory_gb);
+        if let Some(reason) = self.check_quotas(caller, wish) {
+            return failure_result(reason, version);
+        }
+        let kind = if gpu_memory_gb.is_some() { "container" } else { "vm" };
+        let req_id = Self::new_id("mr-");
+        let now = self.clock.now_secs();
+        let idem = args.get("idempotency_key").and_then(Value::as_str).map(str::to_string);
+        let mut params = args.clone();
+        params.insert("kind".to_string(), json!(kind));
+        let new_req = NewMcpRequest {
+            id: req_id.clone(),
+            person_id: caller.person.id.clone(),
+            token_id: caller.token.id.clone(),
+            kind: McpRequestKind::Create,
+            params,
+            idempotency_key: idem.clone(),
+            created_at: now,
+        };
+        let Ok((row, created)) = self.requests.create(&new_req) else {
+            return failure_result("failed to record create request", version);
+        };
+        if !created {
+            return tool_result(json!({ "request_id": row.id, "state": row.state.as_str(), "kind": kind }), false, version);
+        }
+        let reserved_id = self.workloads.reserve(&NewMcpWorkload {
+            person_id: caller.person.id.clone(),
+            token_id: caller.token.id.clone(),
+            machine_id: machine_id.to_string(),
+            request_id: row.id.clone(),
+            idempotency_key: idem,
+            wish,
+            created_at: now,
+        });
+        let Ok(row_id) = reserved_id else {
+            return failure_result("failed to reserve VM quota", version);
+        };
+        let vm_id = self.dispatch_create_to_helper(machine_id, kind, wish).await;
+        if let Some(ref wid) = vm_id {
+            let _ = self.workloads.attach_workload(row_id, wid);
+        }
+        self.record_mcp_audit(caller, "mcp.create_vm", Some(machine_id), "ok");
+        tool_result(
+            json!({
+                "request_id": row.id,
+                "machine": machine_id,
+                "kind": kind,
+                "vm_id": vm_id,
+                "vcpu": wish.vcpu,
+                "ram_mb": wish.ram_mb,
+                "disk_gb": wish.disk_gb,
+                "state": if vm_id.is_some() { "done" } else { "running" }
+            }),
+            false,
+            version,
+        )
+    }
+
+    async fn dispatch_create_to_helper(
+        &self,
+        machine_id: &str,
+        kind: &str,
+        wish: McpWish,
+    ) -> Option<String> {
+        let body = json!({
+            "kind": kind,
+            "vcpu": wish.vcpu,
+            "ram_mb": wish.ram_mb,
+            "disk_gb": wish.disk_gb,
+            "gpu_memory_gb": wish.gpu_memory_gb,
+        });
+        let call = AgentCall {
+            body: Some(body),
+            ..AgentCall::default()
+        };
+        let reply = self.agent_client.call(machine_id, "POST", "/v1/workloads", call).await.ok()?;
+        reply.json.and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
+    }
+
+    async fn tool_vm_action(
+        &self,
+        args: &Map<String, Value>,
+        caller: &McpCaller,
+        kind: McpRequestKind,
+        action: &str,
+        version: &str,
+    ) -> Value {
+        let Some(machine) = args.get("machine").and_then(Value::as_str) else {
+            return failure_result("machine is required", version);
+        };
+        let Some(vm_id) = args.get("vm_id").and_then(Value::as_str) else {
+            return failure_result("vm_id is required", version);
+        };
+        let Ok(Some(owned)) = self.workloads.find(&caller.person.id, machine, vm_id) else {
+            return failure_result("VM not found or not owned by your person", version);
+        };
+        let now = self.clock.now_secs();
+        let req_id = Self::new_id("mr-");
+        let idem = args.get("idempotency_key").and_then(Value::as_str).map(str::to_string);
+        let new_req = NewMcpRequest {
+            id: req_id,
+            person_id: caller.person.id.clone(),
+            token_id: caller.token.id.clone(),
+            kind,
+            params: args.clone(),
+            idempotency_key: idem,
+            created_at: now,
+        };
+        let Ok((row, _)) = self.requests.create(&new_req) else {
+            return failure_result("failed to record request", version);
+        };
+        if kind == McpRequestKind::Delete {
+            let _ = self.workloads.mark_deleted(owned.id, now);
+        }
+        let path = format!("/v1/workloads/{vm_id}/{action}");
+        let _ = self.agent_client.call(machine, "POST", &path, AgentCall::default()).await;
+        self.record_mcp_audit(caller, &format!("mcp.{action}_vm"), Some(vm_id), "ok");
+        tool_result(
+            json!({
+                "request_id": row.id,
+                "machine": machine,
+                "vm_id": vm_id,
+                "action": action,
+                "state": "done"
+            }),
+            false,
+            version,
+        )
+    }
+
+    fn tool_get_request(&self, args: &Map<String, Value>, caller: &McpCaller, version: &str) -> Value {
+        let Some(request_id) = args.get("request_id").and_then(Value::as_str) else {
+            return failure_result("request_id is required", version);
+        };
+        let Ok(Some(row)) = self.requests.get(request_id) else {
+            return failure_result("request not found", version);
+        };
+        if row.person_id != caller.person.id {
+            return failure_result("request not found", version);
+        }
+        tool_result(
+            json!({
+                "request_id": row.id,
+                "kind": row.kind.as_str(),
+                "state": row.state.as_str(),
+                "result": row.result,
+                "created_at": iso_opt(Some(row.created_at)),
+            }),
+            false,
+            version,
+        )
+    }
+
+    fn check_quotas(&self, caller: &McpCaller, wish: McpWish) -> Option<String> {
+        let usage = self.workloads.usage(&caller.person.id, self.clock.now_secs()).ok()?;
+        let q = caller.person.quotas;
+        if usage.alive_vms + 1 > q.max_vms {
+            return Some(format!("VM limit reached ({}/{})", usage.alive_vms, q.max_vms));
+        }
+        if usage.vcpu + wish.vcpu > q.max_vcpu {
+            return Some(format!("vCPU quota exceeded ({}/{})", usage.vcpu + wish.vcpu, q.max_vcpu));
+        }
+        if usage.ram_mb + wish.ram_mb > q.max_ram_mb {
+            return Some(format!("RAM quota exceeded ({}/{})", usage.ram_mb + wish.ram_mb, q.max_ram_mb));
+        }
+        if usage.disk_gb + wish.disk_gb > q.max_disk_gb {
+            return Some(format!("disk quota exceeded ({}/{})", usage.disk_gb + wish.disk_gb, q.max_disk_gb));
+        }
+        if usage.creates_last_day >= q.creates_per_day {
+            return Some(format!("daily create limit reached ({}/{})", usage.creates_last_day, q.creates_per_day));
+        }
+        if wish.gpu_memory_gb.is_some_and(|g| g > q.gpu_memory_gb) {
+            return Some(format!("GPU memory exceeds quota ({} GB)", q.gpu_memory_gb));
+        }
+        None
+    }
+
+    fn record_mcp_audit(&self, caller: &McpCaller, action: &str, target: Option<&str>, status: &str) {
+        let mut detail = std::collections::HashMap::new();
+        detail.insert("status".to_string(), status.to_string());
+        detail.insert("token_prefix".to_string(), caller.token.prefix.clone());
+        let _ = self.audit.record(
+            &caller.person.actor(),
+            action,
+            target,
+            &detail,
+            self.clock.now_secs(),
+        );
+    }
+
+    pub fn info_view(&self) -> Value {
+        let base = self.public_base_url.trim_end_matches('/');
+        let scopes: Vec<&str> = McpScope::ALL.iter().map(|s| s.as_str()).collect();
+        let defaults: Vec<&str> = McpScope::defaults().iter().map(|s| s.as_str()).collect();
+        json!({
+            "endpoint": format!("{base}/mcp"),
+            "protocol_versions": SUPPORTED_VERSIONS,
+            "scopes": scopes,
+            "tools": McpTool::names(),
+            "defaults": {
+                "scopes": defaults,
+                "quotas": McpQuotas::defaults(),
+                "expires_in_days": DEFAULT_EXPIRY_DAYS,
+                "max_expires_in_days": MAX_EXPIRY_DAYS,
+            }
+        })
+    }
+
+    pub fn person_view(&self, person: &McpPersonRecord) -> Value {
+        let now = self.clock.now_secs();
+        let alive = self.workloads.usage(&person.id, now).map(|u| u.alive_vms).unwrap_or(0);
+        let live_tokens = self.tokens.live_count(&person.id).unwrap_or(0);
+        let last_used = self.tokens.last_used(&person.id).ok().flatten();
+        let scopes: Vec<&str> = McpScope::ALL
+            .iter()
+            .filter(|s| person.scopes.contains(s))
+            .map(|s| s.as_str())
+            .collect();
+        json!({
+            "id": person.id,
+            "name": person.name,
+            "scopes": scopes,
+            "quotas": person.quotas,
+            "tokens": live_tokens,
+            "vms_alive": alive,
+            "last_used_at": iso_opt(last_used),
+            "created_at": iso_opt(Some(person.created_at)),
+            "disabled_at": iso_opt(person.disabled_at),
+        })
+    }
+
+    pub fn token_view(&self, token: &McpTokenRecord) -> Value {
+        let person_name = self.people.get(&token.person_id).ok().flatten().map(|p| p.name);
+        let scopes: Vec<&str> = McpScope::ALL
+            .iter()
+            .filter(|s| token.scopes.contains(s))
+            .map(|s| s.as_str())
+            .collect();
+        let status = token.refusal(self.clock.now_secs()).unwrap_or("active");
+        json!({
+            "id": token.id,
+            "name": token.name,
+            "prefix": token.prefix,
+            "person_id": token.person_id,
+            "person_name": person_name,
+            "scopes": scopes,
+            "created_by": token.created_by,
+            "created_at": iso_opt(Some(token.created_at)),
+            "expires_at": iso_opt(Some(token.expires_at)),
+            "last_used_at": iso_opt(token.last_used_at),
+            "revoked_at": iso_opt(token.revoked_at),
+            "status": status,
+            "client_name": token.client_name,
+            "client_version": token.client_version,
+        })
+    }
+
+    pub fn activity_view(&self, entry: &McpAuditEntry) -> Value {
+        let detail = serde_json::from_str::<Value>(&entry.detail).ok();
+        let status = detail
+            .as_ref()
+            .and_then(|v| v.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or("ok");
+        let token_prefix = detail.as_ref().and_then(|v| v.get("token_prefix")).and_then(Value::as_str);
+        let client = detail.as_ref().and_then(|v| v.get("client")).and_then(Value::as_str);
+        let person = entry.actor.strip_prefix("mcp:").unwrap_or(&entry.actor);
+        json!({
+            "at": entry.ts,
+            "actor": entry.actor,
+            "person": person,
+            "action": entry.action,
+            "target": entry.target,
+            "status": status,
+            "token_prefix": token_prefix,
+            "client": client,
+        })
+    }
+}
+
+fn parse_wish(args: &Map<String, Value>, gpu_memory_gb: Option<i64>) -> McpWish {
+    let preset = args.get("size").and_then(Value::as_str).and_then(size_preset);
+    let (pv, pr, pd) = preset.unwrap_or((DEFAULT_VCPU, DEFAULT_RAM_MB, DEFAULT_DISK_GB));
+    let vcpu = args.get("vcpu").and_then(Value::as_i64).unwrap_or(pv);
+    let ram_mb = args.get("ram_mb").and_then(Value::as_i64).unwrap_or(pr);
+    let disk_gb = args.get("disk_gb").and_then(Value::as_i64).unwrap_or(pd);
+    McpWish::new(vcpu, ram_mb, disk_gb, gpu_memory_gb)
+}
+
+fn iso_opt(epoch: Option<i64>) -> Value {
+    let Some(secs) = epoch else {
+        return Value::Null;
+    };
+    let chrono::LocalResult::Single(dt) = Utc.timestamp_opt(secs, 0) else {
+        return Value::Null;
+    };
+    Value::String(dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+}

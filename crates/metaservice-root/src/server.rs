@@ -5,8 +5,9 @@ use crate::http::{health_router, with_core_layers};
 use crate::setup_gate::SetupGate;
 use crate::state::{AppState, Services, SECRET_KEY_FILE};
 use crate::{
-    auth_routes, bundle_routes, helper_update, images_routes, join_share, machine_settings_routes,
-    machines, notification_routes, origin_routes, remote, ssh_key_service, ui_routes,
+    apps, auth_routes, bundle_routes, external_services, helper_update, images_routes, join_share,
+    machine_settings_routes, machines, mcp, monitor, notification_routes, office, origin_routes,
+    remote, sandboxes, security, ssh_key_service, storage, terminal, ui_routes, workloads,
 };
 use axum::extract::connect_info::IntoMakeServiceWithConnectInfo;
 use axum::Router;
@@ -31,8 +32,23 @@ pub fn operator_router(state: AppState) -> Router {
         .merge(join_share::router())
         .merge(images_routes::router())
         .merge(remote::router())
+        .merge(workloads::router())
+        .merge(workloads::gpu_check_router())
+        .merge(external_services::router())
+        .merge(apps::router())
+        .merge(terminal::router())
+        .merge(monitor::router())
+        .merge(office::router())
+        .merge(storage::router())
+        .merge(security::router())
+        .merge(mcp::router())
+        .merge(sandboxes::api_router())
+        .merge(sandboxes::panel_router())
         .merge(ui_routes::router());
-    with_core_layers(routes, state)
+    with_core_layers(routes, state.clone()).layer(axum::middleware::from_fn_with_state(
+        state,
+        sandboxes::sandbox_port_middleware,
+    ))
 }
 
 pub fn agent_router(state: AppState) -> Router {
@@ -79,8 +95,24 @@ async fn serve_one(listener: TcpListener, router: Router) -> std::io::Result<()>
     axum::serve(listener, into_service(router)).await
 }
 
+/// Spawns the Phase 3B background loops (10s stats history, latency prober, 60s net flusher,
+/// SNMP office sampler, and 60s security event puller).
+pub fn spawn_background_loops(state: &AppState) {
+    state.stats_history.clone().spawn_sampler(
+        state.machines.clone(),
+        state.shared_readings.clone(),
+        state.clock.clone(),
+        state.net_usage.clone(),
+    );
+    state.net_usage.clone().spawn_flusher();
+    state.latency.clone().spawn_prober();
+    state.office.clone().spawn_sampler();
+    state.security.clone().spawn_puller();
+}
+
 /// Runs both listeners; if either fails or stops, the other is cancelled.
 pub async fn serve_both(operator: TcpListener, agent: TcpListener, state: AppState) -> std::io::Result<()> {
+    spawn_background_loops(&state);
     let first = serve_one(operator, operator_router(state.clone()));
     let second = serve_one(agent, agent_router(state));
     tokio::try_join!(first, second).map(|_| ())

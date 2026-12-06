@@ -14,3 +14,22 @@ pub use models::{
 };
 pub use net_minute_store::{NetMinute, NetMinuteStore};
 pub use office_minute_store::{OfficeMinute, OfficeMinuteStore};
+
+use parking_lot::Mutex;
+use rusqlite::{Connection, OpenFlags};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+const BUSY_TIMEOUT_MS: u64 = 5_000;
+
+/// Opens a `rusqlite::Connection` wrapped in `Arc<Mutex<_>>` for telemetry and security notifier stores.
+pub fn open_conn(path: &Path) -> Result<Arc<Mutex<Connection>>, TelemetryStoreError> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_FULL_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+    Ok(Arc::new(Mutex::new(conn)))
+}
