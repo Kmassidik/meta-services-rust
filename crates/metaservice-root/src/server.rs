@@ -1,0 +1,87 @@
+//! Wires services and the two listeners: operator :9100 and agent :9102.
+
+use crate::config::{ConfigError, RootConfig};
+use crate::http::{health_router, with_core_layers};
+use crate::setup_gate::SetupGate;
+use crate::state::{AppState, Services, SECRET_KEY_FILE};
+use crate::{
+    auth_routes, bundle_routes, helper_update, images_routes, join_share, machine_settings_routes,
+    machines, notification_routes, origin_routes, remote, ssh_key_service, ui_routes,
+};
+use axum::extract::connect_info::IntoMakeServiceWithConnectInfo;
+use axum::Router;
+use ms_core::{SecretBox, SystemClock};
+use root_store::{Database, Migrations, SecurityDatabase};
+use std::io::ErrorKind;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use tokio::net::TcpListener;
+
+pub fn operator_router(state: AppState) -> Router {
+    let routes = health_router()
+        .merge(auth_routes::router())
+        .merge(notification_routes::router())
+        .merge(origin_routes::router())
+        .merge(bundle_routes::operator_router())
+        .merge(machine_settings_routes::router())
+        .merge(machines::leave::router())
+        .merge(helper_update::router())
+        .merge(ssh_key_service::router())
+        .merge(join_share::router())
+        .merge(images_routes::router())
+        .merge(remote::router())
+        .merge(ui_routes::router());
+    with_core_layers(routes, state)
+}
+
+pub fn agent_router(state: AppState) -> Router {
+    let routes = health_router().merge(bundle_routes::agent_router());
+    with_core_layers(routes, state)
+}
+
+fn refuse(text: String) -> ConfigError {
+    ConfigError::new(text)
+}
+
+/// Opens the databases and the secret key and prepares the first-run gate.
+pub fn bootstrap(config: RootConfig) -> Result<AppState, ConfigError> {
+    let db_path = Path::new(&config.database_path);
+    if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| refuse(format!("cannot create {}: {e}", parent.display())))?;
+    }
+    let database = Database::open(db_path).map_err(|e| refuse(format!("cannot open database: {e}")))?;
+    Migrations::migrate(&database).map_err(|e| refuse(format!("cannot migrate database: {e}")))?;
+    let security_path = SecurityDatabase::path_besides(db_path);
+    let security = SecurityDatabase::open(&security_path).map_err(|e| refuse(format!("cannot open security database: {e}")))?;
+    let key_path = db_path.parent().unwrap_or(Path::new("")).join(SECRET_KEY_FILE);
+    let secret_box = SecretBox::load_or_create(&key_path).map_err(|e| refuse(format!("cannot load secret key: {e}")))?;
+    let admin_exists = root_store::AdminStore::new(database.clone()).is_configured();
+    let gate = SetupGate::prepare(config.setup_token.clone(), admin_exists, &config.env_file)?;
+    let clock = Arc::new(SystemClock::new());
+    Ok(Arc::new(Services::new(config, database, security, secret_box, clock, gate)))
+}
+
+/// Binds one listener; a taken port is reported as `in use`.
+pub async fn bind(host: &str, port: u16) -> Result<TcpListener, ConfigError> {
+    match TcpListener::bind((host, port)).await {
+        Ok(listener) => Ok(listener),
+        Err(error) if error.kind() == ErrorKind::AddrInUse => Err(refuse(format!("port {port} on {host} is in use"))),
+        Err(error) => Err(refuse(format!("cannot listen on {host}:{port}: {error}"))),
+    }
+}
+
+fn into_service(router: Router) -> IntoMakeServiceWithConnectInfo<Router, SocketAddr> {
+    router.into_make_service_with_connect_info::<SocketAddr>()
+}
+
+async fn serve_one(listener: TcpListener, router: Router) -> std::io::Result<()> {
+    axum::serve(listener, into_service(router)).await
+}
+
+/// Runs both listeners; if either fails or stops, the other is cancelled.
+pub async fn serve_both(operator: TcpListener, agent: TcpListener, state: AppState) -> std::io::Result<()> {
+    let first = serve_one(operator, operator_router(state.clone()));
+    let second = serve_one(agent, agent_router(state));
+    tokio::try_join!(first, second).map(|_| ())
+}

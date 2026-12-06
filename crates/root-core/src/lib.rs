@@ -15,6 +15,7 @@ pub mod join_share;
 pub mod machines;
 pub mod net;
 pub mod origins;
+pub mod remote;
 pub mod ssh_keys;
 pub mod strict;
 pub mod untrusted_text;
