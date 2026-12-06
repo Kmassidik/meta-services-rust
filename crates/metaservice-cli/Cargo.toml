@@ -1,0 +1,15 @@
+[package]
+name = "metaservice-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MetaService operational CLI: check-env, Cloudflare remote access, bundle builder, build verifier, healthcheck"
+
+[[bin]]
+name = "metaservice-cli"
+path = "src/main.rs"
+
+[dependencies]
+ms-core = { path = "../ms-core" }
+serde.workspace = true
+serde_json.workspace = true

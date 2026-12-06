@@ -1,0 +1,17 @@
+[package]
+name = "metaservice-agent-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MetaService Agent for macOS in Rust (Apple container CLI, EXT4 backup, Mach/IOKit/SMC telemetry, APFS storage)"
+
+[[bin]]
+name = "metaservice-agent-macos"
+path = "src/main.rs"
+
+[dependencies]
+agent-common = { path = "../agent-common" }
+ms-core = { path = "../ms-core" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true

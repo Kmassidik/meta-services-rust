@@ -1,0 +1,30 @@
+{
+  "name": "ruvio-machine-chat",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "typecheck": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings && tsc --noEmit",
+    "test": "bun test --isolate",
+    "check": "sh check.sh"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@types/bun": "^1.4.3",
+    "@types/papaparse": "^5.3.15",
+    "svelte": "^5.19.0",
+    "svelte-check": "^4.7.7",
+    "typescript": "^6.0.3",
+    "vite": "^6.0.7"
+  },
+  "dependencies": {
+    "dompurify": "^3.4.15",
+    "highlight.js": "^11.12.0",
+    "marked": "^18.0.13",
+    "papaparse": "5.7.0",
+    "pdfjs-dist": "6.3.289"
+  }
+}

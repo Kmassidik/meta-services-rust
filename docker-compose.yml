@@ -1,0 +1,43 @@
+services:
+  metaservice-root:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: metaservice-root
+    init: true
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./state:/state
+      - ./secrets/.env:/etc/metaservice/.env:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/metaservice-cli"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+
+  join-share-hub:
+    profiles: ["join-share"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: metaservice-join-share
+    command: ["/usr/local/bin/join-share", "serve", "--config", "/state/join-share.toml"]
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    restart: unless-stopped
+    volumes:
+      - ./state:/state
+
+  cloudflared:
+    profiles: ["remote"]
+    image: cloudflare/cloudflared:latest
+    container_name: metaservice-cloudflared
+    network_mode: host
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "run", "--token-file", "/state/cloudflared.token"]
+    restart: unless-stopped
+    volumes:
+      - ./state:/state:ro

@@ -1,0 +1,28 @@
+{
+  "name": "metaservice-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings && tsc --noEmit && tsc -p e2e --noEmit",
+    "check": "bun scripts/check-safe-markup.ts && bun run typecheck",
+    "test": "bun test",
+    "e2e": "bun e2e/panel.e2e.ts && bun e2e/vms.e2e.ts && bun e2e/create-progress.e2e.ts && bun e2e/connect.e2e.ts && bun e2e/fix.e2e.ts && bun e2e/machine-page.e2e.ts && bun e2e/storage.e2e.ts && bun e2e/monitor.e2e.ts && bun e2e/monitor-real.e2e.ts && bun e2e/chat.e2e.ts && bun e2e/terminal.e2e.ts && bun e2e/gpu.e2e.ts && bun e2e/gpu-limit.e2e.ts && bun e2e/cpu-options.e2e.ts && bun e2e/external-services.e2e.ts && bun e2e/share.e2e.ts && bun e2e/mcp.e2e.ts && bun e2e/vm-origin.e2e.ts && bun e2e/security.e2e.ts && bun e2e/security-ranges.e2e.ts"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@types/bun": "^1.4.3",
+    "@types/node": "^26.6.5",
+    "puppeteer-core": "^25.13.0",
+    "svelte": "^5.19.0",
+    "svelte-check": "^4.7.6",
+    "typescript": "^6.0.3",
+    "vite": "^6.0.7"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0"
+  }
+}

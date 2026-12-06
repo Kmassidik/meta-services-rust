@@ -1,0 +1,24 @@
+name: Checkpoint CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["ckpt-*"]
+  pull_request:
+
+jobs:
+  rust-and-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+      - name: Run Svelte frontend unit tests & build check
+        working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bun test
+          bun run build

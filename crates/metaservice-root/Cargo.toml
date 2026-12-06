@@ -1,0 +1,19 @@
+[package]
+name = "metaservice-root"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MetaService Parent control plane server (:9100 operator/UI/WS/MCP/sandboxes + :9102 agent listener)"
+
+[[bin]]
+name = "metaservice-root"
+path = "src/main.rs"
+
+[dependencies]
+ms-core = { path = "../ms-core" }
+root-core = { path = "../root-core" }
+root-store = { path = "../root-store" }
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true

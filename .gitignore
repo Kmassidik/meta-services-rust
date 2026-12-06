@@ -1,0 +1,30 @@
+# Build & package outputs
+target/
+node_modules
+node_modules/
+__pycache__/
+*.pyc
+result
+
+# Dist directories ignored except committed Svelte panel bundle
+dist/
+!frontend/dist/
+
+# Runtime state, logs & secrets (NEVER commit)
+state/
+run/
+logs/
+secrets/
+*.env
+!.env.example
+*.key
+*.token
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.pem
+*.p12
+
+# OS & editor files
+.DS_Store
+.claude/

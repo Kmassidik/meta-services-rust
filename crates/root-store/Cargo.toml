@@ -1,0 +1,13 @@
+[package]
+name = "root-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MetaService Parent SQLite storage: root.sqlite3 (v36) and security.sqlite3 (v2)"
+
+[dependencies]
+ms-core = { path = "../ms-core" }
+root-core = { path = "../root-core" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
