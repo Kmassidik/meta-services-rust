@@ -14,6 +14,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: oven-sh/setup-bun@v2
+      - name: Install Bend & verify formal proofs
+        run: |
+          curl -fsSL https://bend-lang.com/install.sh | sh
+          export PATH="$HOME/.bend/bin:$HOME/.local/bin:$PATH"
+          bend PROOF.bend | tee /tmp/bend.out
+          grep -q "ALL PROOFS CHECK" /tmp/bend.out
       - name: Run Rust workspace tests
         run: cargo test --workspace
       - name: Run Svelte frontend unit tests & build check
