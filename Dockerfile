@@ -16,7 +16,7 @@ RUN cargo build --release -p metaservice-root -p metaservice-cli -p join-share-h
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates openssh-client wireguard-tools nftables iproute2 tini sudo \
+    ca-certificates openssh-client wireguard-tools nftables iproute2 procps tini sudo \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -u 1000 -s /bin/sh metaservice \
     && echo "metaservice ALL=(root) NOPASSWD: /usr/local/bin/join-share-root" > /etc/sudoers.d/join-share \
