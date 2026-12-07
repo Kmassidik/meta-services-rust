@@ -18,6 +18,7 @@ fn service() -> Arc<OperatorService> {
         audit: AuditStore::new(db),
         clock: Arc::new(ManualClock::from_secs(NOW)),
         removed: Arc::new(NoRemovalHooks),
+        offers: Arc::new(crate::helper_update::service::EmptyOffers),
     })
 }
 

@@ -75,5 +75,8 @@ async fn change(
         MachineError::Database(db) => ApiFailure::from(db),
         _ => ApiFailure::internal(),
     })?;
-    json_response(&updated, StatusCode::OK)
+    let builds = state.helper_update.offered_builds();
+    let enriched = crate::machines::enrich_machine_summary(&state.remote_machines, &builds, &updated)
+        .map_err(|_| ApiFailure::internal())?;
+    json_response(&enriched, StatusCode::OK)
 }

@@ -32,6 +32,7 @@ fn operator_service(state: &AppState) -> Arc<machines::OperatorService> {
         audit: state.audit.clone(),
         clock: state.clock.clone(),
         removed: Arc::new(machines::NoRemovalHooks),
+        offers: Arc::new(remote::AgentBuildOffers::new(state.config.clone())),
     })
 }
 

@@ -92,8 +92,7 @@ impl SharedOffers for AgentBuildOffers {
             if !AgentBuild::is_valid(&build) {
                 continue;
             }
-            let key = system.replace("darwin-", "macos-");
-            out.insert(key, HelperUpdateOffer { build, path });
+            out.insert(system, HelperUpdateOffer { build, path });
         }
         out
     }

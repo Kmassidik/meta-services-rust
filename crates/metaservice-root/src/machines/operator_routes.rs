@@ -2,6 +2,7 @@
 //! Guards (session, CSRF) are composed by the caller; the caller's name arrives as an
 //! `Extension<Operator>` and defaults to `operator` when absent.
 
+use crate::helper_update::SharedOffers;
 use super::ApiError;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -41,6 +42,7 @@ pub struct OperatorService {
     pub audit: AuditStore,
     pub clock: Arc<dyn Clock>,
     pub removed: Arc<dyn MachineRemoved>,
+    pub offers: Arc<dyn SharedOffers>,
 }
 
 pub fn operator_router() -> Router<Arc<OperatorService>> {
@@ -68,8 +70,12 @@ fn actor_of(operator: Option<Extension<Operator>>) -> String {
     operator.map_or_else(|| DEFAULT_ACTOR.to_owned(), |Extension(o)| o.0)
 }
 
-fn enrich_machine(svc: &OperatorService, m: &MachineSummary) -> Result<Value, ApiError> {
-    let mut val = serde_json::to_value(m).map_err(internal)?;
+pub fn enrich_machine_summary(
+    remote_machines: &RemoteMachineStore,
+    builds: &HashMap<String, String>,
+    m: &MachineSummary,
+) -> Result<Value, serde_json::Error> {
+    let mut val = serde_json::to_value(m)?;
     let Some(obj) = val.as_object_mut() else {
         return Ok(val);
     };
@@ -77,10 +83,10 @@ fn enrich_machine(svc: &OperatorService, m: &MachineSummary) -> Result<Value, Ap
         m.os.as_deref(),
         m.arch.as_deref(),
         m.agent_build.as_deref(),
-        &HashMap::new(),
+        builds,
     );
-    obj.insert("update".to_owned(), serde_json::to_value(update).map_err(internal)?);
-    let remote = svc.remote_machines.get(&m.id).ok().flatten();
+    obj.insert("update".to_owned(), serde_json::to_value(update)?);
+    let remote = remote_machines.get(&m.id).ok().flatten();
     obj.insert(
         "box".to_owned(),
         remote.as_ref().map_or(Value::Null, |r| Value::String(r.box_dir.clone())),
@@ -99,6 +105,16 @@ fn enrich_machine(svc: &OperatorService, m: &MachineSummary) -> Result<Value, Ap
     };
     obj.insert("ruvio".to_owned(), ruvio);
     Ok(val)
+}
+
+fn enrich_machine(svc: &OperatorService, m: &MachineSummary) -> Result<Value, ApiError> {
+    let builds: HashMap<String, String> = svc
+        .offers
+        .offers()
+        .into_iter()
+        .map(|(system, offer)| (system, offer.build))
+        .collect();
+    enrich_machine_summary(&svc.remote_machines, &builds, m).map_err(internal)
 }
 
 async fn list_machines(State(svc): State<Arc<OperatorService>>) -> Result<Json<Value>, ApiError> {

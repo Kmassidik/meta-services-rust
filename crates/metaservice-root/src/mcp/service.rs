@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-pub const DEFAULT_EXPIRY_DAYS: i64 = 30;
+pub const DEFAULT_EXPIRY_DAYS: i64 = 90;
 pub const MAX_EXPIRY_DAYS: i64 = 365;
 const DEFAULT_VCPU: i64 = 2;
 const DEFAULT_RAM_MB: i64 = 2_048;
@@ -184,14 +184,16 @@ impl McpService {
         version: &str,
     ) -> Value {
         self.settle(&caller.person.id);
+        let action = format!("mcp.{}", tool.as_str());
         if !caller.has_scope(tool.scope()) {
+            self.record_mcp_audit(caller, &action, None, "refused");
             return failure_result(
                 format!("this token does not have the '{}' scope", tool.scope().as_str()),
                 version,
             );
         }
-        match tool {
-            McpTool::ListMachines => self.tool_list_machines(version),
+        let result = match tool {
+            McpTool::ListMachines => self.tool_list_machines(args, version),
             McpTool::MachineCapacity => self.tool_machine_capacity(args, version),
             McpTool::ListVms => self.tool_list_vms(caller, version),
             McpTool::VmStatus => self.tool_vm_status(args, caller, version),
@@ -200,10 +202,19 @@ impl McpService {
             McpTool::StopVm => self.tool_vm_action(args, caller, McpRequestKind::Stop, "stop", version).await,
             McpTool::DeleteVm => self.tool_vm_action(args, caller, McpRequestKind::Delete, "delete", version).await,
             McpTool::GetRequest => self.tool_get_request(args, caller, version),
-        }
+        };
+        let is_err = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
+        let target = args.get("machine").and_then(Value::as_str)
+            .or_else(|| args.get("vm").and_then(Value::as_str))
+            .or_else(|| args.get("vm_id").and_then(Value::as_str));
+        self.record_mcp_audit(caller, &action, target, if is_err { "refused" } else { "ok" });
+        result
     }
 
-    fn tool_list_machines(&self, version: &str) -> Value {
+    fn tool_list_machines(&self, args: &Map<String, Value>, version: &str) -> Value {
+        if let Some(key) = args.keys().next() {
+            return failure_result(format!("unknown field {key}"), version);
+        }
         let list = self.machines.list(self.clock.now_secs()).unwrap_or_default();
         let items: Vec<Value> = list
             .into_iter()
@@ -259,10 +270,10 @@ impl McpService {
 
     fn tool_vm_status(&self, args: &Map<String, Value>, caller: &McpCaller, version: &str) -> Value {
         let Some(machine) = args.get("machine").and_then(Value::as_str) else {
-            return failure_result("machine is required", version);
+            return failure_result("machine and vm are required", version);
         };
-        let Some(vm_id) = args.get("vm_id").and_then(Value::as_str) else {
-            return failure_result("vm_id is required", version);
+        let Some(vm_id) = args.get("vm").or_else(|| args.get("vm_id")).and_then(Value::as_str) else {
+            return failure_result("machine and vm are required", version);
         };
         let Ok(Some(row)) = self.workloads.find(&caller.person.id, machine, vm_id) else {
             return failure_result("VM not found or not owned by your person", version);
@@ -288,6 +299,9 @@ impl McpService {
         caller: &McpCaller,
         version: &str,
     ) -> Value {
+        if let Err(msg) = validate_create_vm_args(args) {
+            return failure_result(msg, version);
+        }
         let gpu_memory_gb = args.get("gpu_memory_gb").and_then(Value::as_i64);
         if gpu_memory_gb.is_some() && !caller.has_scope(McpScope::Gpu) {
             return failure_result("this token does not have the 'gpu' scope", version);
@@ -320,7 +334,7 @@ impl McpService {
             return failure_result("failed to record create request", version);
         };
         if !created {
-            return tool_result(json!({ "request_id": row.id, "state": row.state.as_str(), "kind": kind }), false, version);
+            return tool_result(json!({ "request_id": row.id, "status": row.state.as_str(), "kind": kind }), false, version);
         }
         let reserved_id = self.workloads.reserve(&NewMcpWorkload {
             person_id: caller.person.id.clone(),
@@ -338,7 +352,6 @@ impl McpService {
         if let Some(ref wid) = vm_id {
             let _ = self.workloads.attach_workload(row_id, wid);
         }
-        self.record_mcp_audit(caller, "mcp.create_vm", Some(machine_id), "ok");
         tool_result(
             json!({
                 "request_id": row.id,
@@ -348,7 +361,7 @@ impl McpService {
                 "vcpu": wish.vcpu,
                 "ram_mb": wish.ram_mb,
                 "disk_gb": wish.disk_gb,
-                "state": if vm_id.is_some() { "done" } else { "running" }
+                "status": if vm_id.is_some() { "done" } else { "creating" }
             }),
             false,
             version,
@@ -427,14 +440,13 @@ impl McpService {
         }
         let path = format!("/v1/workloads/{vm_id}/{action}");
         let _ = self.agent_client.call(machine, "POST", &path, AgentCall::default()).await;
-        self.record_mcp_audit(caller, &format!("mcp.{action}_vm"), Some(vm_id), "ok");
         tool_result(
             json!({
                 "request_id": row.id,
                 "machine": machine,
                 "vm_id": vm_id,
                 "action": action,
-                "state": "done"
+                "status": "done"
             }),
             false,
             version,
@@ -446,16 +458,16 @@ impl McpService {
             return failure_result("request_id is required", version);
         };
         let Ok(Some(row)) = self.requests.get(request_id) else {
-            return failure_result("request not found", version);
+            return failure_result("There is no such request", version);
         };
         if row.person_id != caller.person.id {
-            return failure_result("request not found", version);
+            return failure_result("There is no such request", version);
         }
         tool_result(
             json!({
                 "request_id": row.id,
                 "kind": row.kind.as_str(),
-                "state": row.state.as_str(),
+                "status": row.state.as_str(),
                 "result": row.result,
                 "created_at": iso_opt(Some(row.created_at)),
             }),
@@ -589,6 +601,68 @@ impl McpService {
             "client": client,
         })
     }
+}
+
+const CREATE_VM_FIELDS: &[&str] = &[
+    "machine",
+    "name",
+    "size",
+    "vcpu",
+    "ram_mb",
+    "disk_gb",
+    "gpu_memory_gb",
+    "image",
+    "ssh_public_key",
+    "idempotency_key",
+    "wait_seconds",
+];
+
+fn validate_create_vm_args(args: &Map<String, Value>) -> Result<(), String> {
+    for key in args.keys() {
+        if !CREATE_VM_FIELDS.contains(&key.as_str()) {
+            return Err(format!("unknown field {key}"));
+        }
+    }
+    let Some(size) = args.get("size").and_then(Value::as_str) else {
+        return Err("size is required".to_string());
+    };
+    if !matches!(size, "small" | "medium" | "large" | "custom") {
+        return Err("size must be small, medium, large or custom".to_string());
+    }
+    let has_custom_dims = args.contains_key("vcpu") || args.contains_key("ram_mb") || args.contains_key("disk_gb");
+    let has_all_dims = args.get("vcpu").and_then(Value::as_i64).is_some()
+        && args.get("ram_mb").and_then(Value::as_i64).is_some()
+        && args.get("disk_gb").and_then(Value::as_i64).is_some();
+    if size == "custom" && !has_all_dims {
+        return Err("custom needs vcpu, ram_mb and disk_gb".to_string());
+    }
+    if size != "custom" && has_custom_dims {
+        return Err("vcpu, ram_mb and disk_gb are only for size custom".to_string());
+    }
+    if let Some(w) = args.get("wait_seconds") {
+        let valid = w.as_i64().is_some_and(|n| (0..=60).contains(&n));
+        if !valid {
+            return Err("wait_seconds must be between 0 and 60".to_string());
+        }
+    }
+    if let Some(img) = args.get("image").and_then(Value::as_str) {
+        if !matches!(img, "ubuntu-24.04" | "ubuntu-22.04" | "debian-12" | "alpine-3.20") {
+            return Err(format!("unknown image {img}"));
+        }
+    }
+    if let Some(key) = args.get("ssh_public_key").and_then(Value::as_str) {
+        let ok = (key.starts_with("ssh-ed25519 ") || key.starts_with("ssh-rsa "))
+            && key.split_whitespace().count() >= 2;
+        if !ok {
+            return Err("ssh_public_key is not a valid SSH public key".to_string());
+        }
+    }
+    if let Some(m) = args.get("machine").and_then(Value::as_str) {
+        if !root_core::Ids::is_valid(m) {
+            return Err("machine id is invalid".to_string());
+        }
+    }
+    Ok(())
 }
 
 fn parse_wish(args: &Map<String, Value>, gpu_memory_gb: Option<i64>) -> McpWish {

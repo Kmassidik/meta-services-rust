@@ -64,7 +64,7 @@ impl SandboxService {
         let team = self.teams.get(&key.team).map_err(|_| internal_err())?;
         let limits = team.map(|t| t.limits).unwrap_or_else(TeamLimits::standard);
         let machine = self.pick_machine();
-        let id = Self::new_id("sbx-");
+        let id = hex::encode(ms_core::tokens::random_bytes(10));
         let shape = SandboxShape {
             vcpu: vcpu.unwrap_or(DEFAULT_VCPU).max(1),
             ram_mb: ram_mb.unwrap_or(DEFAULT_RAM_MB).max(128),
@@ -222,7 +222,7 @@ impl SandboxService {
         if rec.state != SandboxState::Running {
             return Err(SandboxApiError::new(
                 StatusCode::CONFLICT,
-                "not_running",
+                "sandbox_not_running",
                 "Sandbox is not running.",
             ));
         }
@@ -236,11 +236,7 @@ impl SandboxService {
             issue_port_token(&self.secret_box, &stored.label, &rec.id, port, now);
         let host = format!("{}.{}", stored.label, self.sandbox_domain.to_ascii_lowercase());
         let payload = json!({
-            "sandboxID": rec.id,
-            "port": port,
-            "label": stored.label,
             "host": host,
-            "url": format!("https://{host}"),
             "token": token,
             "expiresAt": iso_utc(expires_at),
         });

@@ -83,6 +83,13 @@ pub fn parse_rpc(body: &[u8]) -> McpRpcMessage {
             message: "invalid JSON".to_string(),
         };
     };
+    if value.is_array() {
+        return McpRpcMessage::Invalid {
+            id: Value::Null,
+            code: RPC_INVALID_REQUEST,
+            message: "batches are not supported".to_string(),
+        };
+    }
     let Some(obj) = value.as_object() else {
         return McpRpcMessage::Invalid {
             id: Value::Null,
@@ -121,7 +128,17 @@ fn parse_rpc_object(obj: &Map<String, Value>) -> McpRpcMessage {
             message: "id must be a string or number".to_string(),
         };
     }
-    let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
+    let params = match obj.get("params") {
+        None | Some(Value::Null) => json!({}),
+        Some(v) if v.is_object() => v.clone(),
+        Some(_) => {
+            return McpRpcMessage::Invalid {
+                id: raw_id,
+                code: RPC_INVALID_PARAMS,
+                message: "params must be an object".to_string(),
+            };
+        }
+    };
     McpRpcMessage::Request(McpRpcCall {
         id: raw_id,
         method: method.to_string(),

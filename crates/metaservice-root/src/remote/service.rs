@@ -23,7 +23,6 @@ use std::time::Duration;
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(40);
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ProbeResult {
     pub host: String,
     pub address: String,
@@ -35,7 +34,6 @@ pub struct ProbeResult {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct FactsView {
     pub os: String,
     pub arch: String,
@@ -50,7 +48,6 @@ pub struct FactsView {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct VerifyResult {
     pub host: String,
     pub fingerprint: String,

@@ -104,6 +104,14 @@ impl HelperUpdateService {
         }
     }
 
+    pub fn offered_builds(&self) -> HashMap<String, String> {
+        self.offers
+            .offers()
+            .into_iter()
+            .map(|(system, offer)| (system, offer.build))
+            .collect()
+    }
+
     pub async fn update(&self, id: &str, actor: &str) -> Result<HelperUpdateResult, HelperUpdateFailure> {
         let machine = self.machines.get(id, self.clock.now_secs()).map_err(|e| match e {
             MachineError::NotFound => HelperUpdateFailure::NotFound,

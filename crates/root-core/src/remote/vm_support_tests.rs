@@ -79,7 +79,7 @@ fn missing_qemu_is_added_to_the_sentence_and_can_come_with_a_missing_kvm() {
         assert!(qemu_fix.contains(package), "{package} in {qemu_fix}");
     }
     let both = requirement(&format!("kvm=no\nvirt=yes\nqemu=no\n{AMD_CHIP}"));
-    assert_eq!(both.detail, "Containers only: virtualization is on, but the KVM module is not loaded. qemu is not fully installed.");
+    assert_eq!(both.detail, "Containers only: virtualization is on, but the KVM module is not loaded. qemu is not installed.");
     let both_fix = both.fix.unwrap();
     assert!(both_fix.contains("kvm_amd") && both_fix.contains("qemu-system-x86"), "{both_fix}");
 }

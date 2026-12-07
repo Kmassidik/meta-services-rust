@@ -225,6 +225,7 @@ async fn connect_inner(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ExposePortBody {
     port: i64,
 }

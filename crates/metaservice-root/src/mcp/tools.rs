@@ -89,6 +89,7 @@ impl McpTool {
             Self::ListMachines | Self::ListVms => json!({
                 "type": "object",
                 "properties": {},
+                "required": [],
                 "additionalProperties": false
             }),
             Self::MachineCapacity => json!({

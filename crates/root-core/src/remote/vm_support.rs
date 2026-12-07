@@ -18,12 +18,12 @@ impl VmSupport {
 
     pub const KVM_THERE: &'static str = "/dev/kvm is there: VMs and containers.";
     /// `/dev/kvm` is there but qemu is not: containers work, full VMs do not, so the row must not claim "VMs and containers".
-    pub const KVM_THERE_BUT_NO_QEMU: &'static str = "Containers only: /dev/kvm is there, but qemu is not fully installed.";
+    pub const KVM_THERE_BUT_NO_QEMU: &'static str = "Containers only: /dev/kvm is there, but qemu is not installed.";
     pub const BIOS_OFF: &'static str = "Containers only: virtualization is off in the BIOS.";
     pub const MODULE_NOT_LOADED: &'static str = "Containers only: virtualization is on, but the KVM module is not loaded.";
     pub const NO_KVM: &'static str = "Containers only: there is no /dev/kvm, so full VMs cannot run.";
     pub const UNKNOWN_KVM: &'static str = "Could not check /dev/kvm.";
-    pub const NO_QEMU: &'static str = "qemu is not fully installed.";
+    pub const NO_QEMU: &'static str = "qemu is not installed.";
 
     pub const AMD_MODULE: &'static str = "kvm_amd";
     pub const INTEL_MODULE: &'static str = "kvm_intel";

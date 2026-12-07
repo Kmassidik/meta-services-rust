@@ -50,7 +50,7 @@ async fn mcp_not_allowed() -> Response {
 }
 
 async fn mcp_post(State(state): State<AppState>, request: Request) -> Result<Response, ApiFailure> {
-    require_host(request.headers())?;
+    require_host(request.headers(), &state.config.public_base_url)?;
     let origin = header_str(request.headers(), header::ORIGIN);
     if !origin_allowed(origin, &state.config.public_base_url) {
         return Err(ApiFailure::forbidden("request origin not allowed"));
@@ -86,10 +86,14 @@ async fn mcp_post(State(state): State<AppState>, request: Request) -> Result<Res
     }
 }
 
-fn require_host(headers: &HeaderMap) -> Result<(), ApiFailure> {
-    let host = header_str(headers, header::HOST).unwrap_or("");
-    if host.trim().is_empty() {
-        return Err(ApiFailure::invalid("missing Host header"));
+fn require_host(headers: &HeaderMap, public_url: &str) -> Result<(), ApiFailure> {
+    let host = header_str(headers, header::HOST).unwrap_or("").trim();
+    if host.is_empty() {
+        return Err(ApiFailure::forbidden("missing Host header"));
+    }
+    let candidate = format!("http://{host}");
+    if !origin_allowed(Some(&candidate), public_url) {
+        return Err(ApiFailure::forbidden("Host header not allowed"));
     }
     Ok(())
 }
@@ -134,10 +138,32 @@ async fn list_people(State(state): State<AppState>, request: Request) -> Result<
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PersonCreateBody {
     name: Option<String>,
     scopes: Option<Vec<String>>,
     quotas: Option<McpQuotas>,
+}
+
+fn validate_label(raw: Option<&str>) -> Result<String, ApiFailure> {
+    let name = raw
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| ApiFailure::invalid("name is required"))?;
+    if name.len() > 40 {
+        return Err(ApiFailure::invalid("name is too long"));
+    }
+    if name.chars().any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '\'' | '&')) {
+        return Err(ApiFailure::invalid("name has forbidden characters"));
+    }
+    Ok(name.to_string())
+}
+
+fn validate_quotas(q: McpQuotas) -> Result<McpQuotas, ApiFailure> {
+    if q.max_vms < 1 || q.max_vcpu < 1 || q.max_ram_mb < 1 || q.max_disk_gb < 1 || q.creates_per_day < 1 || q.gpu_memory_gb < 0 {
+        return Err(ApiFailure::invalid("quotas must be positive"));
+    }
+    Ok(q)
 }
 
 async fn add_person(State(state): State<AppState>, request: Request) -> Result<Response, ApiFailure> {
@@ -146,12 +172,12 @@ async fn add_person(State(state): State<AppState>, request: Request) -> Result<R
     let (parts, req_body) = request.into_parts();
     let bytes = read_body(&parts.headers, req_body).await?;
     let body: PersonCreateBody = serde_json::from_slice(&bytes).map_err(|_| ApiFailure::invalid("invalid JSON"))?;
-    let name = body.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| ApiFailure::invalid("name is required"))?;
+    let name = validate_label(body.name.as_deref())?;
     let scopes = parse_scopes(body.scopes.as_deref())?.unwrap_or_else(McpScope::defaults);
-    let quotas = body.quotas.unwrap_or_else(McpQuotas::defaults);
+    let quotas = validate_quotas(body.quotas.unwrap_or_else(McpQuotas::defaults))?;
     let id = McpService::new_id("mp-");
     let now = state.now();
-    let person = match state.mcp.people.create(&id, name, &scopes, quotas, now) {
+    let person = match state.mcp.people.create(&id, &name, &scopes, quotas, now) {
         Ok(p) => p,
         Err(McpStoreError::NameTaken) => {
             return Err(ApiFailure::new(StatusCode::CONFLICT, "name_taken", "a person with that name already exists"));
@@ -160,11 +186,12 @@ async fn add_person(State(state): State<AppState>, request: Request) -> Result<R
     };
     let mut detail = HashMap::new();
     detail.insert("scopes".to_string(), join_scopes(&scopes));
-    let _ = state.audit.record(&caller.name, "mcp.person_add", Some(name), &detail, now);
+    let _ = state.audit.record(&caller.name, "mcp.person_add", Some(&name), &detail, now);
     json_response(&json!({ "person": state.mcp.person_view(&person) }), StatusCode::CREATED)
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PersonChangeBody {
     scopes: Option<Vec<String>>,
     quotas: Option<McpQuotas>,
@@ -179,9 +206,13 @@ async fn change_person(
     let (parts, req_body) = request.into_parts();
     let bytes = read_body(&parts.headers, req_body).await?;
     let body: PersonChangeBody = serde_json::from_slice(&bytes).map_err(|_| ApiFailure::invalid("invalid JSON"))?;
+    if body.scopes.is_none() && body.quotas.is_none() {
+        return Err(ApiFailure::invalid("nothing to change"));
+    }
     let scopes = parse_scopes(body.scopes.as_deref())?;
+    let quotas = body.quotas.map(validate_quotas).transpose()?;
     let person = state.mcp.people.get(&id).map_err(|_| ApiFailure::internal())?.ok_or_else(ApiFailure::not_found)?;
-    state.mcp.people.change(&id, scopes.as_ref(), body.quotas).map_err(|_| ApiFailure::internal())?;
+    state.mcp.people.change(&id, scopes.as_ref(), quotas).map_err(|_| ApiFailure::internal())?;
     let _ = state.audit.record(&caller.name, "mcp.person_change", Some(&person.name), &HashMap::new(), state.now());
     let updated = state.mcp.people.get(&id).map_err(|_| ApiFailure::internal())?.ok_or_else(ApiFailure::not_found)?;
     json_response(&json!({ "person": state.mcp.person_view(&updated) }), StatusCode::OK)
@@ -228,6 +259,7 @@ async fn list_tokens(State(state): State<AppState>, request: Request) -> Result<
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TokenCreateBody {
     person_id: Option<String>,
     name: Option<String>,
@@ -242,7 +274,7 @@ async fn create_token(State(state): State<AppState>, request: Request) -> Result
     let bytes = read_body(&parts.headers, req_body).await?;
     let body: TokenCreateBody = serde_json::from_slice(&bytes).map_err(|_| ApiFailure::invalid("invalid JSON"))?;
     let person_id = body.person_id.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| ApiFailure::invalid("person_id is required"))?;
-    let name = body.name.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| ApiFailure::invalid("name is required"))?;
+    let name = validate_label(body.name.as_deref())?;
     let days = body.expires_in_days.unwrap_or(DEFAULT_EXPIRY_DAYS);
     if !(1..=MAX_EXPIRY_DAYS).contains(&days) {
         return Err(ApiFailure::invalid("expires_in_days must be between 1 and 365"));
@@ -253,7 +285,7 @@ async fn create_token(State(state): State<AppState>, request: Request) -> Result
     }
     let scopes = parse_scopes(body.scopes.as_deref())?.unwrap_or_else(|| person.scopes.clone());
     if !scopes.is_subset(&person.scopes) {
-        return Err(ApiFailure::invalid("token scopes must be a subset of the person's scopes"));
+        return Err(ApiFailure::invalid("token scopes must be among the person's scopes"));
     }
     let text = McpTokenRules::make();
     let now = state.now();
@@ -316,6 +348,9 @@ fn parse_scopes(raw: Option<&[String]>) -> Result<Option<BTreeSet<McpScope>>, Ap
     let Some(list) = raw else {
         return Ok(None);
     };
+    if list.is_empty() {
+        return Err(ApiFailure::invalid("scopes must not be empty"));
+    }
     let mut set = BTreeSet::new();
     for item in list {
         let Some(scope) = McpScope::parse_one(item) else {
