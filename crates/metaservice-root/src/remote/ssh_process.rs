@@ -204,7 +204,7 @@ pub struct RemoteSsh {
     pub throttle: Throttle,
     pub pins: HostKeyPins,
     pub bins: SshBins,
-    agent: SshAgentHost,
+    pub agent: SshAgentHost,
     directory: PathBuf,
 }
 

@@ -35,9 +35,27 @@ async fn main() -> ExitCode {
         Err(error) => return fail(error),
     };
     println!("metaservice-root {} operator {}:{} agent {}:{}", ms_core::CONTRACT_VERSION, operator_at.0, operator_at.1, agent_at.0, agent_at.1);
+    let remote_ssh = state.remote_ssh.clone();
     let serving = serve_both(operator, agent, state);
-    tokio::select! {
+    let code = tokio::select! {
         result = serving => result.map_or_else(fail, |()| ExitCode::SUCCESS),
-        _ = tokio::signal::ctrl_c() => ExitCode::SUCCESS,
+        _ = shutdown_signal() => ExitCode::SUCCESS,
+    };
+    remote_ssh.agent.stop();
+    code
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = sigterm.recv() => {}
+            }
+            return;
+        }
     }
+    let _ = tokio::signal::ctrl_c().await;
 }

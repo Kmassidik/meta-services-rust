@@ -90,12 +90,24 @@ impl SandboxService {
             }
             Err(_) => return Err(internal_err()),
         };
+        let token = envd_access_token(&self.secret_box, &id);
         let _ = self.agent_client.call(
             &machine,
             "POST",
             "/v1/sandboxes",
             AgentCall {
-                body: Some(json!({ "id": id, "template": record.template })),
+                body: Some(json!({
+                    "id": id,
+                    "template": record.template,
+                    "vcpu": record.vcpu,
+                    "ram_mb": record.ram_mb,
+                    "disk_mb": record.disk_mb,
+                    "internet": true,
+                    "end_at": iso_utc(record.end_at),
+                    "on_end": "kill",
+                    "env_vars": {},
+                    "access_token": token,
+                })),
                 ..AgentCall::default()
             },
         ).await;

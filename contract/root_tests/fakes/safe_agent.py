@@ -8,10 +8,12 @@ run here. The lines answer it instead, and write down what was asked, so a check
 The exit code it answers is 0, or what a file named by the test holds (3 means "one step left for the owner"). The file is outside the box, so a test can set it before the install.
 
 Everything else goes to the real helper unchanged."""
+import os
 import pathlib
 import tempfile
 
-from contract.agent_tests.support import MACOS_BINARY
+REPO = pathlib.Path(__file__).resolve().parents[3]
+MACOS_BINARY = pathlib.Path(os.environ.get("AGENT_BIN", REPO / "target" / "debug" / "metaservice-agent-macos"))
 
 CALLS_FILE = "autostart.calls"
 NEEDS_OWNER = 3

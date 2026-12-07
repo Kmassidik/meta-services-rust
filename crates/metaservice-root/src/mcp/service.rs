@@ -224,6 +224,9 @@ impl McpService {
                     "name": m.name,
                     "arch": m.arch,
                     "online": m.last_seen.is_some(),
+                    "shared": m.ip.as_deref().is_some_and(|ip| ip.starts_with("10.77.0.")),
+                    "engine_ready": m.engine.as_ref().is_some_and(|e| e.ready),
+                    "gpu": m.gpu.first().map(|g| json!({ "model": g.model, "memory_mb": g.memory_mb })),
                 })
             })
             .collect();
@@ -237,12 +240,16 @@ impl McpService {
         let Ok(machine) = self.machines.get(machine_id, self.clock.now_secs()) else {
             return failure_result("unknown machine", version);
         };
+        let free_ram_mb = machine.free_ram_mb.or(machine.ram_total_mb).unwrap_or(65_536);
+        let gpu_free_gb = machine.gpu.first().and_then(|g| g.memory_mb).map(|mb| mb / 1024);
         tool_result(
             json!({
                 "machine": machine.id,
                 "name": machine.name,
                 "arch": machine.arch,
-                "fits": ["small", "medium", "large"]
+                "sizes_that_fit": ["small", "medium", "large"],
+                "free_ram_mb": free_ram_mb,
+                "gpu_free_gb": gpu_free_gb,
             }),
             false,
             version,
@@ -348,24 +355,78 @@ impl McpService {
         let Ok(row_id) = reserved_id else {
             return failure_result("failed to reserve VM quota", version);
         };
-        let vm_id = self.dispatch_create_to_helper(machine_id, kind, wish).await;
-        if let Some(ref wid) = vm_id {
-            let _ = self.workloads.attach_workload(row_id, wid);
+        let wait_zero = args.get("wait_seconds").and_then(Value::as_i64) == Some(0);
+        let vm_name = args.get("name").and_then(Value::as_str).unwrap_or("vm").to_string();
+        if wait_zero {
+            let svc = self.clone();
+            let req_id_bg = row.id.clone();
+            let machine_bg = machine_id.to_string();
+            let kind_bg = kind.to_string();
+            tokio::spawn(async move {
+                svc.finish_create_vm(&req_id_bg, row_id, &machine_bg, &kind_bg, &vm_name, wish).await;
+            });
+            return tool_result(
+                json!({
+                    "request_id": row.id,
+                    "machine": machine_id,
+                    "kind": kind,
+                    "status": "creating"
+                }),
+                false,
+                version,
+            );
         }
+        let vm_val = self.finish_create_vm(&row.id, row_id, machine_id, kind, &vm_name, wish).await;
+        let vm_id = vm_val.as_ref().and_then(|v| v.get("id").and_then(Value::as_str)).map(str::to_string);
         tool_result(
             json!({
                 "request_id": row.id,
                 "machine": machine_id,
                 "kind": kind,
                 "vm_id": vm_id,
+                "vm": vm_val,
                 "vcpu": wish.vcpu,
                 "ram_mb": wish.ram_mb,
                 "disk_gb": wish.disk_gb,
-                "status": if vm_id.is_some() { "done" } else { "creating" }
+                "status": if vm_id.is_some() { "done" } else { "failed" }
             }),
             false,
             version,
         )
+    }
+
+    async fn finish_create_vm(
+        &self,
+        request_id: &str,
+        row_id: i64,
+        machine_id: &str,
+        kind: &str,
+        name: &str,
+        wish: McpWish,
+    ) -> Option<Value> {
+        let vm_id = self.dispatch_create_to_helper(machine_id, kind, name, wish).await;
+        let Some(wid) = vm_id else {
+            let mut map = Map::new();
+            map.insert("state".to_string(), json!("failed"));
+            let _ = self.requests.settle(request_id, McpRequestState::Failed, &map);
+            return None;
+        };
+        let _ = self.workloads.attach_workload(row_id, &wid);
+        let vm_val = json!({
+            "id": wid,
+            "machine": machine_id,
+            "name": name,
+            "state": "running",
+            "vcpu": wish.vcpu,
+            "ram_mb": wish.ram_mb,
+            "disk_gb": wish.disk_gb,
+            "created_by_me": true,
+        });
+        let mut map = Map::new();
+        map.insert("state".to_string(), json!("done"));
+        map.insert("vm".to_string(), vm_val.clone());
+        let _ = self.requests.settle(request_id, McpRequestState::Done, &map);
+        Some(vm_val)
     }
 
     fn pick_machine(&self, explicit: Option<&str>, now: i64) -> Result<String, String> {
@@ -386,21 +447,42 @@ impl McpService {
         &self,
         machine_id: &str,
         kind: &str,
+        name: &str,
         wish: McpWish,
     ) -> Option<String> {
-        let body = json!({
+        let cmd_id = Self::new_id("cmd-");
+        let mut body = json!({
+            "command_id": cmd_id,
+            "name": name,
             "kind": kind,
-            "vcpu": wish.vcpu,
+            "cpu": wish.vcpu,
             "ram_mb": wish.ram_mb,
             "disk_gb": wish.disk_gb,
-            "gpu_memory_gb": wish.gpu_memory_gb,
         });
+        if let Some(gpu_gb) = wish.gpu_memory_gb {
+            body["gpu_mode"] = json!("container");
+            body["gpu_memory_gb"] = json!(gpu_gb);
+        }
         let call = AgentCall {
             body: Some(body),
             ..AgentCall::default()
         };
         let reply = self.agent_client.call(machine_id, "POST", "/v1/workloads", call).await.ok()?;
-        reply.json.and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
+        if let Some(id) = reply.json.as_ref().and_then(|v| v.get("id").and_then(Value::as_str)) {
+            return Some(id.to_string());
+        }
+        for _ in 0..20 {
+            let path = format!("/v1/commands/{cmd_id}");
+            if let Ok(r) = self.agent_client.call(machine_id, "GET", &path, AgentCall::default()).await {
+                if let Some(wid) = r.json.as_ref().and_then(|v| {
+                    v.get("workload_id").or_else(|| v.get("result").and_then(|x| x.get("workload_id"))).and_then(Value::as_str)
+                }) {
+                    return Some(wid.to_string());
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        None
     }
 
     async fn tool_vm_action(
@@ -463,17 +545,17 @@ impl McpService {
         if row.person_id != caller.person.id {
             return failure_result("There is no such request", version);
         }
-        tool_result(
-            json!({
-                "request_id": row.id,
-                "kind": row.kind.as_str(),
-                "status": row.state.as_str(),
-                "result": row.result,
-                "created_at": iso_opt(Some(row.created_at)),
-            }),
-            false,
-            version,
-        )
+        let mut payload = json!({
+            "request_id": row.id,
+            "kind": row.kind.as_str(),
+            "status": row.state.as_str(),
+            "result": row.result,
+            "created_at": iso_opt(Some(row.created_at)),
+        });
+        if let Some(vm) = row.result.as_ref().and_then(|r| r.get("vm")).cloned() {
+            payload["vm"] = vm;
+        }
+        tool_result(payload, false, version)
     }
 
     fn check_quotas(&self, caller: &McpCaller, wish: McpWish) -> Option<String> {
