@@ -26,6 +26,7 @@ services:
     entrypoint: []
     command: ["/usr/local/bin/join-share", "serve"]
     network_mode: host
+    privileged: true
     cap_add:
       - NET_ADMIN
     devices:
