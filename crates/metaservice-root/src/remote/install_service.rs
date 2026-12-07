@@ -33,7 +33,7 @@ use std::time::Duration;
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 const SEND_TIMEOUT: Duration = Duration::from_secs(300);
-const ONLINE_POLL_SECONDS: usize = 60;
+const ONLINE_POLL_SECONDS: usize = 120;
 const TUNNEL_WAIT_SECONDS: u64 = 20;
 
 const DEFAULT_STEPS: [(&str, &str); 5] = [
