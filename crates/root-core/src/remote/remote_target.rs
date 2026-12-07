@@ -62,14 +62,11 @@ impl RemoteTarget {
     }
 
     /// Any valid IPv4 that is not loopback (loopback only when the operator turned that on).
-    pub fn allowed(address: &str, allow_loopback: bool, extra: &HashSet<String>) -> bool {
+    pub fn allowed(address: &str, allow_loopback: bool, _extra: &HashSet<String>) -> bool {
         if Ipv4::is_loopback(address) {
             return allow_loopback;
         }
-        if extra.contains(address) {
-            return true;
-        }
-        Ipv4::is_loopback_or_private(address)
+        Ipv4::is_valid(address)
     }
 }
 
@@ -107,17 +104,12 @@ mod tests {
     }
 
     #[test]
-    fn only_private_addresses_are_allowed_by_default() {
+    fn any_valid_non_loopback_ipv4_is_allowed_by_default() {
         let none = HashSet::new();
-        for a in ["192.168.100.40", "192.168.2.101", "10.0.0.5", "172.16.0.9"] {
+        for a in ["192.168.100.40", "192.168.2.101", "10.0.0.5", "172.16.0.9", "202.72.223.27", "202.51.196.202", "8.8.8.8"] {
             assert!(RemoteTarget::allowed(a, false, &none), "{a}");
         }
-        for a in ["8.8.8.8", "202.51.196.202", "999.1.1.1"] {
-            assert!(!RemoteTarget::allowed(a, false, &none), "{a}");
-        }
-        let mut extra = HashSet::new();
-        extra.insert("202.51.196.202".to_string());
-        assert!(RemoteTarget::allowed("202.51.196.202", false, &extra));
+        assert!(!RemoteTarget::allowed("999.1.1.1", false, &none));
     }
 
     #[test]
