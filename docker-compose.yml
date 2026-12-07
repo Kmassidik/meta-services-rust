@@ -22,12 +22,22 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: metaservice-join-share
-    command: ["/usr/local/bin/join-share", "serve", "--config", "/state/join-share.toml"]
+    user: "1000:1000"
+    entrypoint: []
+    command: ["/usr/local/bin/join-share", "serve"]
     network_mode: host
     cap_add:
       - NET_ADMIN
     devices:
       - /dev/net/tun:/dev/net/tun
+    environment:
+      JOIN_SHARE_STATE: /state/join-share
+      JOIN_SHARE_ROOT_HELPER: /usr/local/bin/join-share-root
+      JOIN_SHARE_PARENT_DB: /state/root.sqlite3
+      JOIN_SHARE_PARENT_URL: http://127.0.0.1:9102
+      JOIN_SHARE_ADMIN_BIND: 127.0.0.1:9110
+      JOIN_SHARE_PUBLIC_BIND: 127.0.0.1:9111
+      JOIN_SHARE_ENDPOINT: 202.72.223.27:51820
     restart: unless-stopped
     volumes:
       - ./state:/state
