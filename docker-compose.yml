@@ -11,7 +11,7 @@ services:
       - ./state:/state
       - ./secrets/.env:/etc/metaservice/.env:ro
     healthcheck:
-      test: ["CMD", "/usr/local/bin/metaservice-cli", "healthcheck"]
+      test: ["CMD", "/usr/local/bin/metaservice-cli", "healthcheck", "http://127.0.0.1:9100/health"]
       interval: 20s
       timeout: 5s
       retries: 3
