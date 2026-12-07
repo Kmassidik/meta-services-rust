@@ -9,8 +9,8 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
 use ms_core::{iso8601_utc, Clock};
-use root_core::CreateEnrollmentRequest;
-use root_store::{AuditStore, EnrollmentStore, MachineError, MachineStore, RemoteMachineStore};
+use root_core::{CreateEnrollmentRequest, HelperUpdateRules};
+use root_store::{AuditStore, EnrollmentStore, MachineError, MachineStore, MachineSummary, RemoteMachineStore};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -68,15 +68,51 @@ fn actor_of(operator: Option<Extension<Operator>>) -> String {
     operator.map_or_else(|| DEFAULT_ACTOR.to_owned(), |Extension(o)| o.0)
 }
 
+fn enrich_machine(svc: &OperatorService, m: &MachineSummary) -> Result<Value, ApiError> {
+    let mut val = serde_json::to_value(m).map_err(internal)?;
+    let Some(obj) = val.as_object_mut() else {
+        return Ok(val);
+    };
+    let update = HelperUpdateRules::decide(
+        m.os.as_deref(),
+        m.arch.as_deref(),
+        m.agent_build.as_deref(),
+        &HashMap::new(),
+    );
+    obj.insert("update".to_owned(), serde_json::to_value(update).map_err(internal)?);
+    let remote = svc.remote_machines.get(&m.id).ok().flatten();
+    obj.insert(
+        "box".to_owned(),
+        remote.as_ref().map_or(Value::Null, |r| Value::String(r.box_dir.clone())),
+    );
+    obj.insert(
+        "agent_port".to_owned(),
+        remote.as_ref().map_or(Value::Null, |r| Value::from(r.agent_port)),
+    );
+    let ruvio = match &m.bundle_version {
+        Some(installed) => json!({
+            "installed": installed,
+            "pinned": Value::Null,
+            "state": "on"
+        }),
+        None => Value::Null,
+    };
+    obj.insert("ruvio".to_owned(), ruvio);
+    Ok(val)
+}
+
 async fn list_machines(State(svc): State<Arc<OperatorService>>) -> Result<Json<Value>, ApiError> {
     let list = svc.machines.list(svc.clock.now_secs()).map_err(internal)?;
-    let machines: Vec<Value> = list.iter().filter_map(|m| serde_json::to_value(m).ok()).collect();
+    let mut machines = Vec::with_capacity(list.len());
+    for m in &list {
+        machines.push(enrich_machine(&svc, m)?);
+    }
     Ok(Json(json!({ "machines": machines })))
 }
 
 async fn get_machine(State(svc): State<Arc<OperatorService>>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     match svc.machines.get(&id, svc.clock.now_secs()) {
-        Ok(machine) => Ok(Json(serde_json::to_value(machine).map_err(internal)?)),
+        Ok(machine) => Ok(Json(enrich_machine(&svc, &machine)?)),
         Err(MachineError::NotFound) => Err(ApiError::not_found()),
         Err(other) => Err(internal(other)),
     }

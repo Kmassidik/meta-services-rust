@@ -288,9 +288,6 @@ impl McpService {
         caller: &McpCaller,
         version: &str,
     ) -> Value {
-        let Some(machine_id) = args.get("machine").and_then(Value::as_str) else {
-            return failure_result("machine is required", version);
-        };
         let gpu_memory_gb = args.get("gpu_memory_gb").and_then(Value::as_i64);
         if gpu_memory_gb.is_some() && !caller.has_scope(McpScope::Gpu) {
             return failure_result("this token does not have the 'gpu' scope", version);
@@ -299,9 +296,14 @@ impl McpService {
         if let Some(reason) = self.check_quotas(caller, wish) {
             return failure_result(reason, version);
         }
+        let now = self.clock.now_secs();
+        let machine_id = match self.pick_machine(args.get("machine").and_then(Value::as_str), now) {
+            Ok(id) => id,
+            Err(reason) => return failure_result(reason, version),
+        };
+        let machine_id = machine_id.as_str();
         let kind = if gpu_memory_gb.is_some() { "container" } else { "vm" };
         let req_id = Self::new_id("mr-");
-        let now = self.clock.now_secs();
         let idem = args.get("idempotency_key").and_then(Value::as_str).map(str::to_string);
         let mut params = args.clone();
         params.insert("kind".to_string(), json!(kind));
@@ -351,6 +353,20 @@ impl McpService {
             false,
             version,
         )
+    }
+
+    fn pick_machine(&self, explicit: Option<&str>, now: i64) -> Result<String, String> {
+        if let Some(id) = explicit {
+            return Ok(id.to_string());
+        }
+        let list = self.machines.list(now).unwrap_or_default();
+        if let Some(m) = list.iter().find(|m| m.state != "offline") {
+            return Ok(m.id.clone());
+        }
+        list.into_iter()
+            .next()
+            .map(|m| m.id)
+            .ok_or_else(|| "no machine is available".to_string())
     }
 
     async fn dispatch_create_to_helper(

@@ -9,8 +9,9 @@ use ms_core::{Clock, Tokens};
 use parking_lot::Mutex;
 use root_core::{
     AppCatalog, Capabilities as CoreCapabilities, CpuSettings, CreateWorkloadOperatorRequest,
-    GpuRoom as CoreGpuRoom, HelperCreateBody, ImageCatalog, JobState, Placement, PlacementError,
-    PlacementMachine, PlacementRefusal, PlacementWish,
+    GpuBookingRefusal, GpuRoom as CoreGpuRoom, HelperCreateBody, HelperImage, HelperImagesAnswer,
+    ImageCatalog, JobState, MachineImagesReply, Placement, PlacementError, PlacementMachine,
+    PlacementRefusal, PlacementWish,
 };
 use root_store::{
     AuditStore, CommandRow, CommandStore, GpuBooking, GpuBookingError, GpuBookingStore,
@@ -46,6 +47,7 @@ impl WorkloadAction {
 pub enum WorkloadError {
     Api(ApiFailure),
     Placement(PlacementRefusal),
+    GpuBooking(GpuBookingRefusal),
 }
 
 impl From<ApiFailure> for WorkloadError {
@@ -64,9 +66,7 @@ impl From<PlacementError> for WorkloadError {
     fn from(err: PlacementError) -> Self {
         match err {
             PlacementError::Placement(refusal) => Self::Placement(refusal),
-            PlacementError::GpuBooking(refusal) => {
-                Self::Api(ApiFailure::conflict(&refusal.code, &refusal.message))
-            }
+            PlacementError::GpuBooking(refusal) => Self::GpuBooking(refusal),
         }
     }
 }
@@ -121,6 +121,11 @@ impl WorkloadService {
         request: CreateWorkloadOperatorRequest,
         origin: VmOriginInput,
     ) -> Result<CommandRow, WorkloadError> {
+        if AppCatalog::is_app(&request.bundle) {
+            let now = self.clock.now_secs();
+            let candidate = Placement::choose(&self.candidates(now)?, &wish_of(&request))?;
+            self.require_app_available(&candidate, &request.bundle).await?;
+        }
         let (machine, id) = self.reserve(actor, &request, &origin)?;
         let saved_default = self
             .machines
@@ -135,6 +140,32 @@ impl WorkloadService {
             ImageCatalog::entries(),
         );
         self.send(&id, &machine, "POST", "/v1/workloads", Some(Value::Object(body)), None).await
+    }
+
+    async fn require_app_available(&self, machine: &str, bundle: &str) -> Result<(), WorkloadError> {
+        let call = AgentCall {
+            timeout: Some(std::time::Duration::from_secs(10)),
+            ..Default::default()
+        };
+        let answer = match self.client.call(machine, "GET", "/v1/images", call).await {
+            Ok(reply) if reply.status == 404 => HelperImagesAnswer::OldHelper,
+            Ok(reply) if reply.status == 200 => match HelperImage::parse(reply.json.as_ref()) {
+                Some(images) => HelperImagesAnswer::Answered(images),
+                None => HelperImagesAnswer::Unreachable,
+            },
+            _ => HelperImagesAnswer::Unreachable,
+        };
+        let merged = MachineImagesReply::merge(&answer, ImageCatalog::entries());
+        let Some(entry) = merged.images.into_iter().find(|img| img.id == bundle) else {
+            return Ok(());
+        };
+        if entry.available {
+            return Ok(());
+        }
+        let reason = entry
+            .reason
+            .unwrap_or_else(|| "image is not available on this machine".to_owned());
+        Err(WorkloadError::Api(ApiFailure::conflict("image_not_available", &reason)))
     }
 
     fn reserve(
@@ -183,7 +214,11 @@ impl WorkloadService {
         let room = self.gpu_room_store(&machine);
         match self.gpu_bookings.book(machine_id, command_id, gb, &room, now) {
             Ok(()) => Ok(()),
-            Err(GpuBookingError::Refused(r)) => Err(WorkloadError::Api(ApiFailure::conflict(&r.code, &r.message))),
+            Err(GpuBookingError::Refused(r)) => Err(WorkloadError::GpuBooking(GpuBookingRefusal {
+                code: r.code,
+                message: r.message,
+                free_gb: r.free_gb,
+            })),
             Err(GpuBookingError::Database(e)) => Err(WorkloadError::from(e)),
         }
     }

@@ -184,7 +184,6 @@ async fn remove_machine(
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct PublicKeyResponse {
     public_key: String,
 }

@@ -45,32 +45,64 @@ async fn handle_port_request(
     label: &str,
     request: Request,
 ) -> Result<Response, SandboxApiError> {
-    let token_header = request
-        .headers()
-        .get(PORT_TOKEN_HEADER)
-        .and_then(|v| v.to_str().ok());
-    let token = presented_port_token(request.uri().query(), token_header)
-        .ok_or_else(|| SandboxApiError::new(StatusCode::UNAUTHORIZED, "missing_token", "Port token is required."))?;
-    let claims = verify_port_token(&state.secret_box, &token, label, state.now()).map_err(map_token_refusal)?;
     let port_rec = state
         .sandboxes
         .ports
         .find_by_label(label)
         .map_err(|_| port_unreachable())?
-        .ok_or_else(port_unreachable)?;
+        .ok_or_else(port_not_found)?;
+    let token_header = request
+        .headers()
+        .get(PORT_TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok());
+    let token = presented_port_token(request.uri().query(), token_header)
+        .ok_or_else(|| SandboxApiError::new(StatusCode::UNAUTHORIZED, "invalid_port_token", "Port token is required."))?;
+    let claims = verify_port_token(&state.secret_box, &token, label, state.now()).map_err(map_token_refusal)?;
     if port_rec.sandbox != claims.sandbox || port_rec.port != claims.port {
-        return Err(port_unreachable());
+        return Err(port_not_found());
     }
     let sbx = state
         .sandboxes
         .sandboxes
         .get(&port_rec.sandbox)
         .map_err(|_| port_unreachable())?
-        .ok_or_else(port_unreachable)?;
+        .ok_or_else(port_not_found)?;
     if sbx.state != SandboxState::Running {
         return Err(port_unreachable());
     }
     forward_to_helper(state, &sbx.machine, &port_rec.sandbox, port_rec.port, request).await
+}
+
+fn strip_port_token_query(query: Option<&str>) -> Option<String> {
+    let raw = query?;
+    let kept: Vec<&str> = raw
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| pair.split_once('=').map_or(*pair, |(k, _)| k) != crate::sandboxes::auth::PORT_TOKEN_QUERY)
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    Some(kept.join("&"))
+}
+
+fn should_skip_request_header(name: &str) -> bool {
+    matches!(
+        name,
+        "host"
+            | "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailers"
+            | "transfer-encoding"
+            | "upgrade"
+            | "content-length"
+            | "cookie"
+            | "x-port-token"
+            | "x-metaservice-token"
+    )
 }
 
 async fn forward_to_helper(
@@ -81,8 +113,13 @@ async fn forward_to_helper(
     request: Request,
 ) -> Result<Response, SandboxApiError> {
     let method = request.method().clone();
+    let req_headers = request.headers().clone();
     let req_path = request.uri().path().trim_start_matches('/');
-    let helper_path = format!("/v1/sandboxes/{sandbox_id}/ports/{port}/{req_path}");
+    let mut helper_path = format!("/v1/sandboxes/{sandbox_id}/ports/{port}/{req_path}");
+    if let Some(q) = strip_port_token_query(request.uri().query()) {
+        helper_path.push('?');
+        helper_path.push_str(&q);
+    }
     let (target_url, helper_token) = state
         .agent_client
         .target(machine, "http", &helper_path)
@@ -98,9 +135,19 @@ async fn forward_to_helper(
         .map_err(|_| port_unreachable())?;
     let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
         .unwrap_or(reqwest::Method::GET);
-    let upstream = client
+    let mut builder = client
         .request(req_method, target_url)
-        .header(HELPER_TOKEN_HEADER, helper_token)
+        .header(HELPER_TOKEN_HEADER, helper_token);
+    for (name, value) in &req_headers {
+        let lower = name.as_str().to_ascii_lowercase();
+        if should_skip_request_header(&lower) {
+            continue;
+        }
+        if let Ok(val) = value.to_str() {
+            builder = builder.header(name.as_str(), val);
+        }
+    }
+    let upstream = builder
         .body(body_bytes.to_vec())
         .send()
         .await
@@ -128,15 +175,23 @@ async fn copy_upstream_response(upstream: reqwest::Response) -> Result<Response,
 fn map_token_refusal(refusal: PortTokenRefusal) -> SandboxApiError {
     match refusal {
         PortTokenRefusal::Expired => {
-            SandboxApiError::new(StatusCode::UNAUTHORIZED, "token_expired", "Port token has expired.")
+            SandboxApiError::new(StatusCode::UNAUTHORIZED, "invalid_port_token", "Port token has expired.")
         }
         PortTokenRefusal::WrongLabel => {
-            SandboxApiError::new(StatusCode::UNAUTHORIZED, "wrong_label", "Port token does not match this host.")
+            SandboxApiError::new(StatusCode::UNAUTHORIZED, "invalid_port_token", "Port token does not match this host.")
         }
         PortTokenRefusal::Malformed => {
-            SandboxApiError::new(StatusCode::UNAUTHORIZED, "invalid_token", "Port token is invalid.")
+            SandboxApiError::new(StatusCode::UNAUTHORIZED, "invalid_port_token", "Port token is invalid.")
         }
     }
+}
+
+fn port_not_found() -> SandboxApiError {
+    SandboxApiError::new(
+        StatusCode::BAD_GATEWAY,
+        "port_not_found",
+        "The sandbox port is not found.",
+    )
 }
 
 fn port_unreachable() -> SandboxApiError {

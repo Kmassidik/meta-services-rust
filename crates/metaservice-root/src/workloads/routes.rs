@@ -9,8 +9,8 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
 use root_core::{
-    AppCatalog, ConfirmRequest, CreateWorkloadOperatorRequest, Ids, ImageCatalog, ImageChoiceError,
-    PlacementRefusal,
+    AppCatalog, ConfirmRequest, CreateWorkloadOperatorRequest, GpuBookingRefusal, Ids,
+    ImageCatalog, ImageChoiceError, PlacementRefusal,
 };
 use root_store::{CommandRow, CommandStore, VmOriginInput};
 use serde::Serialize;
@@ -33,6 +33,11 @@ struct CommandsReply {
 #[derive(Serialize)]
 struct PlacementRefusalReply {
     error: PlacementRefusal,
+}
+
+#[derive(Serialize)]
+struct GpuRefusalReply {
+    error: GpuBookingRefusal,
 }
 
 pub fn router() -> Router<AppState> {
@@ -65,6 +70,9 @@ fn map_error(err: WorkloadError) -> Result<Response, ApiFailure> {
         WorkloadError::Api(api) => Err(api),
         WorkloadError::Placement(refusal) => {
             json_response(&PlacementRefusalReply { error: refusal }, StatusCode::CONFLICT)
+        }
+        WorkloadError::GpuBooking(refusal) => {
+            json_response(&GpuRefusalReply { error: refusal }, StatusCode::CONFLICT)
         }
     }
 }

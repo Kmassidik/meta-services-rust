@@ -114,6 +114,7 @@ impl McpScope {
 
 /// Per-person MCP VM quotas (`McpQuotas.swift`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct McpQuotas {
     pub max_vms: i64,
     pub max_vcpu: i64,

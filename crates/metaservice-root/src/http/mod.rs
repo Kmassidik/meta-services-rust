@@ -32,6 +32,16 @@ pub fn with_core_layers_stateless(router: Router, state: AppState) -> Router {
         .layer(from_fn_with_state(state, layers::security_headers))
 }
 
+/// Core layers for the agent listener (:9102), which never sends HSTS.
+pub fn with_agent_layers_stateless(router: Router, state: AppState) -> Router {
+    router
+        .layer(axum::extract::DefaultBodyLimit::max(layers::MAX_BODY_BYTES))
+        .layer(axum::middleware::from_fn(layers::request_limits))
+        .layer(axum::middleware::from_fn(layers::error_mapping))
+        .layer(from_fn_with_state(state, layers::client_address))
+        .layer(axum::middleware::from_fn(layers::security_headers_no_hsts))
+}
+
 /// `GET /health`, answered on both listeners.
 pub fn health_router() -> Router<AppState> {
     Router::new().route("/health", get(health))

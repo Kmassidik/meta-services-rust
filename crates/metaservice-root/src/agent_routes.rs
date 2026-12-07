@@ -142,9 +142,19 @@ async fn heartbeat(
 ) -> Result<StatusCode, ApiError> {
     let ip = remote_ip(&addr);
     let machine = machine_from(&svc, &headers, &ip)?;
-    root_core::HeartbeatRequest::parse(&body).map_err(|e| ApiError::bad_request(e.message))?;
-    let beat: root_store::HeartbeatRequest =
+    let parsed = root_core::HeartbeatRequest::parse(&body).map_err(|e| ApiError::bad_request(e.message))?;
+    let mut beat: root_store::HeartbeatRequest =
         serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("heartbeat shape refused"))?;
+    for (store_w, core_w) in beat.workloads.iter_mut().zip(parsed.workloads.into_iter()) {
+        store_w.stopped_reason = core_w.stopped_reason.map(|r| root_store::StoppedReasonReport {
+            exit_code: r.exit_code,
+            log_tail: r.log_tail,
+            code: r.code,
+            message: r.message,
+            used_gb: r.used_gb,
+            limit_gb: r.limit_gb,
+        });
+    }
     let reported = reported_address(&svc, &machine, &ip);
     svc.machines
         .record_heartbeat(&machine, &beat, reported.as_deref(), svc.clock.now_secs())

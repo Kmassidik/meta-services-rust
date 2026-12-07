@@ -122,7 +122,7 @@ impl McpTool {
                     "ssh_public_key": { "type": "string" },
                     "idempotency_key": { "type": "string" }
                 },
-                "required": ["machine"],
+                "required": [],
                 "additionalProperties": false
             }),
             Self::GetRequest => json!({

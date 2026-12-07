@@ -59,6 +59,9 @@ fn parse_points(raw: Option<&str>) -> Result<usize, ApiFailure> {
     let Some(text) = raw else {
         return Ok(MAX_HISTORY_POINTS);
     };
+    if text.is_empty() || text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ApiFailure::invalid("points must be between 1 and 360"));
+    }
     let n: usize = text
         .parse()
         .map_err(|_| ApiFailure::invalid("points must be between 1 and 360"))?;

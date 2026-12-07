@@ -2,7 +2,7 @@
 
 use crate::config::{ConfigError, RootConfig};
 use crate::http::guards::{require_operator_read, require_operator_write};
-use crate::http::{health_router, with_core_layers_stateless};
+use crate::http::{health_router, with_agent_layers_stateless, with_core_layers_stateless};
 use crate::setup_gate::SetupGate;
 use crate::state::{AppState, Services, SECRET_KEY_FILE};
 use crate::{
@@ -96,7 +96,7 @@ pub fn agent_router(state: AppState) -> Router {
         .merge(bundle_routes::agent_router())
         .with_state(state.clone())
         .merge(agent_routes::agent_router().with_state(agent_service(&state)));
-    with_core_layers_stateless(routes, state)
+    with_agent_layers_stateless(routes, state)
 }
 
 fn refuse(text: String) -> ConfigError {

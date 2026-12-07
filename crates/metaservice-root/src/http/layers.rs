@@ -24,6 +24,14 @@ const CONTRACT: &str = "x-metaservice-contract";
 pub struct RemoteIp(pub String);
 
 pub async fn security_headers(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    apply_security_headers(request, next, state.config.cookies_are_secure()).await
+}
+
+pub async fn security_headers_no_hsts(request: Request, next: Next) -> Response {
+    apply_security_headers(request, next, false).await
+}
+
+async fn apply_security_headers(request: Request, next: Next, include_hsts: bool) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     if !headers.contains_key(header::CACHE_CONTROL) {
@@ -31,7 +39,7 @@ pub async fn security_headers(State(state): State<AppState>, request: Request, n
     }
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    if state.config.cookies_are_secure() {
+    if include_hsts {
         headers.insert(HeaderName::from_static(HSTS), HeaderValue::from_static(HSTS_VALUE));
     }
     let csp = HeaderName::from_static(CSP);
