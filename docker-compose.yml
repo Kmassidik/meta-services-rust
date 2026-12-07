@@ -39,6 +39,7 @@ services:
       JOIN_SHARE_PUBLIC_BIND: 127.0.0.1:9111
       JOIN_SHARE_PUBLIC_URL: https://meta.ruvio.site/join
       JOIN_SHARE_ENDPOINT: 202.72.223.27:51820
+      JOIN_SHARE_BUILDS_DIR: /state/agent-builds
     restart: unless-stopped
     volumes:
       - ./state:/state
