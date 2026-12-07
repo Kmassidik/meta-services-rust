@@ -1,10 +1,10 @@
 # Multi-stage Docker build for MetaService (Rust + Svelte + OpenSSH)
-FROM oven/bun:1 AS ui-builder
+FROM oven/bun:canary AS ui-builder
 WORKDIR /ui
 COPY frontend/ ./
-RUN bun install --frozen-lockfile && bun test && bun run build
+RUN bun install && bun test && bun run build
 
-FROM rust:1.85-bookworm AS rust-builder
+FROM rust:bookworm AS rust-builder
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./

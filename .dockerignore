@@ -1,0 +1,13 @@
+.git
+target
+**/target
+node_modules
+**/node_modules
+state
+run
+logs
+secrets
+*.sqlite3*
+*.key
+*.token
+.DS_Store
