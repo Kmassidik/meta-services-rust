@@ -150,9 +150,13 @@ fi
 echo "disk_free_gb=$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {{print int($4/1048576)}}')"
 # Whether the helper of this computer starts again at boot. Only asked when a box of ours is there: another computer's folder is never looked at.
 if [ -d "$HOME/{BOX}" ]; then
-  if [ "$os" = Darwin ]; then boot_unit={MAC}
-  else boot_unit={LINUX}; fi
-  if [ -f "$boot_unit" ]; then echo "autostart=yes"; else echo "autostart=no"; fi
+  if [ "$os" = Darwin ]; then
+    if [ -f {MAC} ]; then echo "autostart=yes"; else echo "autostart=no"; fi
+  elif [ -f {LINUX} ] || [ -f "$HOME/.config/systemd/user/metaservice-agent.service" ]; then
+    echo "autostart=yes"
+  else
+    echo "autostart=no"
+  fi
 fi
 if [ "$os" = Linux ] && command -v nvidia-smi >/dev/null 2>&1; then
   card=$(nvidia-smi -L 2>/dev/null | sed -n 's/^GPU 0: //p' | sed 's/ (UUID.*//' | head -1)
