@@ -71,7 +71,8 @@ pub struct StorageMap {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoragePayload {
-    pub state: String,
+    #[serde(default)]
+    pub scanning: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<StorageProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -124,7 +125,7 @@ fn sanitize_storage(raw: StoragePayload) -> Result<StoragePayload, StorageParseE
         None => None,
     };
     Ok(StoragePayload {
-        state: cut(&raw.state, 32),
+        scanning: raw.scanning,
         progress: raw.progress.map(|p| StorageProgress {
             entries: p.entries.max(0),
             bytes: p.bytes.max(0),
