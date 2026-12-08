@@ -35,12 +35,15 @@ async fn main() -> ExitCode {
         Err(error) => return fail(error),
     };
     println!("metaservice-root {} operator {}:{} agent {}:{}", ms_core::CONTRACT_VERSION, operator_at.0, operator_at.1, agent_at.0, agent_at.1);
+    state.tunnels.start_all();
     let remote_ssh = state.remote_ssh.clone();
+    let tunnels = state.tunnels.clone();
     let serving = serve_both(operator, agent, state);
     let code = tokio::select! {
         result = serving => result.map_or_else(fail, |()| ExitCode::SUCCESS),
         _ = shutdown_signal() => ExitCode::SUCCESS,
     };
+    tunnels.stop_all();
     remote_ssh.agent.stop();
     code
 }
