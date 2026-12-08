@@ -33,8 +33,11 @@ pub struct StorageProgress {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StorageDisk {
+    #[serde(alias = "totalBytes")]
     pub total_bytes: i64,
+    #[serde(alias = "usedBytes")]
     pub used_bytes: i64,
+    #[serde(alias = "freeBytes")]
     pub free_bytes: i64,
 }
 
@@ -57,6 +60,7 @@ pub struct StorageNode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StorageMap {
     pub root: String,
+    #[serde(alias = "finishedAt")]
     pub finished_at: String,
     pub seconds: f64,
     pub entries: i64,
