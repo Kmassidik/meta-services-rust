@@ -38,6 +38,20 @@ impl SshArguments {
         vec!["-o".into(), "ExitOnForwardFailure=yes".into(), "-R".into(), format!("127.0.0.1:{port}:127.0.0.1:{port}")]
     }
 
+    /// Best-effort reverse tunnel for the enroll step: a stale session may still
+    /// hold the listen port on the target, and the helper makes its own tunnel
+    /// later, so a failed forward must not abort the install.
+    pub fn login_lenient(target: &RemoteTarget, auth: &SshAuth, known_hosts: &str, command: &[String], reverse_port: Option<i64>) -> Vec<String> {
+        let mut args = Self::common(target, auth, known_hosts);
+        if let Some(port) = reverse_port {
+            args.extend(vec!["-o".into(), "ExitOnForwardFailure=no".into(), "-R".into(), format!("127.0.0.1:{port}:127.0.0.1:{port}")]);
+        }
+        args.push("--".into());
+        args.push(format!("{}@{}", target.user, target.host));
+        args.extend_from_slice(command);
+        args
+    }
+
     /// Asks which logins a computer accepts, without trying any. The host key is not trusted by this.
     pub fn methods_probe(target: &RemoteTarget) -> Vec<String> {
         let mut args = Self::strings(&["-F", "/dev/null", "-p"]);
@@ -164,6 +178,17 @@ mod tests {
         let tunnel = SshArguments::tunnel(&target(), "/k", "/kh", 54001, 9101, Some(9102));
         assert_eq!(after(&tunnel, "-R"), "127.0.0.1:9102:127.0.0.1:9102");
         assert_eq!(tunnel.last().unwrap(), "kurnia@192.168.100.40");
+    }
+
+    #[test]
+    fn enroll_keeps_going_when_the_reverse_port_is_already_taken() {
+        let a = SshArguments::login_lenient(&target(), &SshAuth::Password, "/k", &cmd(&["sh", "-s"]), Some(9102));
+        assert_eq!(after(&a, "-R"), "127.0.0.1:9102:127.0.0.1:9102");
+        assert!(a.contains(&"ExitOnForwardFailure=no".to_string()));
+        assert!(!a.contains(&"ExitOnForwardFailure=yes".to_string()));
+        let plain = SshArguments::login_lenient(&target(), &SshAuth::Password, "/k", &cmd(&["true"]), None);
+        assert!(!plain.contains(&"-R".to_string()));
+        assert!(!plain.contains(&"ExitOnForwardFailure".to_string()));
     }
 
     #[test]

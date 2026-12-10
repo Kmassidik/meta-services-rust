@@ -414,6 +414,40 @@ impl RemoteSsh {
             .await
     }
 
+    /// Same as `run`, but a failed reverse forward does not abort the session.
+    /// Used by enroll: a stale helper session can still hold the listen port,
+    /// and the helper makes its own strict tunnel once installed.
+    pub async fn run_lenient(
+        &self,
+        script: &str,
+        target: &RemoteTarget,
+        credentials: &SshCredentials,
+        timeout: Duration,
+        reverse_port: Option<i64>,
+    ) -> Result<SshResult, RemoteFailure> {
+        let cmd = vec!["sh".to_owned(), "-s".to_owned()];
+        let args = SshArguments::login_lenient(
+            target,
+            &credentials.auth,
+            &self.pins.path_str(),
+            &cmd,
+            reverse_port,
+        );
+        SshProcess::run(
+            &self.bins.ssh,
+            &args,
+            Some(script.as_bytes()),
+            &credentials.environment,
+            timeout,
+            Some(SSH_OUTPUT_LIMIT),
+        )
+        .await
+        .map_err(|e| match e {
+            SshProcessFailure::TimedOut => RemoteFailure::TimedOut,
+            _ => RemoteFailure::NoSsh,
+        })
+    }
+
     pub async fn run_command(
         &self,
         command: &str,

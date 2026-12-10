@@ -538,12 +538,18 @@ impl RemoteInstallService {
         } else {
             None
         };
-        let res = self
-            .parts
-            .ssh
-            .run(&script, &ctx.target, &ctx.credentials, STEP_TIMEOUT, reverse_port)
-            .await
-            .map_err(explain_remote)?;
+        let res = if planned.id == "enroll" {
+            self.parts
+                .ssh
+                .run_lenient(&script, &ctx.target, &ctx.credentials, STEP_TIMEOUT, reverse_port)
+                .await
+        } else {
+            self.parts
+                .ssh
+                .run(&script, &ctx.target, &ctx.credentials, STEP_TIMEOUT, reverse_port)
+                .await
+        }
+        .map_err(explain_remote)?;
         require_ok(&res, &planned.label)
     }
 
