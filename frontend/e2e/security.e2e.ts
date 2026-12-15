@@ -32,11 +32,18 @@ const pageText = (b: Browse) => b.run(() => document.body.innerText)
 const rowText = (b: Browse, id: string) => b.run((machine) => document.querySelector<HTMLElement>(`[data-testid=security-machines] tr[data-machine=${machine}]`)?.innerText ?? '', id)
 const machineRowIds = (b: Browse) => b.run(() => [...document.querySelectorAll('[data-testid=security-machines] tbody tr')].map((row) => row.getAttribute('data-machine')))
 
-async function open(b: Browse, base: string, hash: string) {
-  await b.page.goto(`${base}/#${hash}`, { waitUntil: 'networkidle0' })
+async function open(b: Browse, base: string, hash: string, tab?: 'machines') {
+  const target = tab ? `${hash}${hash.includes('?') ? '&' : '?'}tab=${tab}` : hash
+  await b.page.goto(`${base}/#${target}`, { waitUntil: 'networkidle0' })
   // Going to the same address again does not reload the page; reload so every case starts from what the stand-in parent answers now.
   await b.page.reload({ waitUntil: 'networkidle0' })
-  await b.until(() => document.querySelector('.phead h1')?.textContent === 'Security' && document.querySelector('[data-testid=security-machines]') !== null && !document.body.innerText.includes('Loading the log'), { timeout: SHORT_WAIT_MS })
+  await b.until(() => document.querySelector('.phead h1')?.textContent === 'Security' && document.querySelector('[role=tablist]') !== null, { timeout: SHORT_WAIT_MS })
+  if (tab === 'machines') await clickTab(b, 'Machines')
+}
+
+async function clickTab(b: Browse, label: string) {
+  await b.run((label) => [...document.querySelectorAll('[role=tab]')].find((tab) => tab.textContent?.trim() === label)?.click(), label)
+  await b.until((selector) => document.querySelector(selector) !== null, { timeout: SHORT_WAIT_MS }, '[data-testid=security-machines]')
 }
 
 async function waitLogCount(b: Browse, wanted: number) {
@@ -57,7 +64,7 @@ async function sidebar(b: Browse, base: string) {
 }
 
 async function machinesTable(b: Browse, base: string) {
-  await open(b, base, '/security')
+  await open(b, base, '/security', 'machines')
   check('the machines table has a row for every machine, including the one that never reported', JSON.stringify(await machineRowIds(b)) === JSON.stringify([HEALTHY, WARNING, MAC, OLD_HELPER]), JSON.stringify(await machineRowIds(b)))
   const silent = await rowText(b, OLD_HELPER)
   check('a machine that has not reported says "Not watched" and "no security data yet"', silent.toLowerCase().includes('not watched') && silent.includes('No security data yet: its helper may be old'))
@@ -89,7 +96,7 @@ const setTimeMode = async (b: Browse, mode: 'local' | 'utc') => {
 }
 
 async function timeZones(b: Browse, base: string) {
-  await open(b, base, '/security')
+  await open(b, base, '/security', 'machines')
   await waitLogCount(b, PAGE_SIZE)
   const local = await firstTime(b)
   const zone = local.text.split(' ').at(-1) ?? ''
@@ -105,13 +112,13 @@ async function timeZones(b: Browse, base: string) {
   await b.shot('security-time-utc-desktop-light.png', true)
   await setTimeMode(b, 'local')
   check('Local brings the local times back', (await timeHeader(b)) === `Time (${zone})` && (await firstTime(b)).text === local.text)
-  const titles = await b.run(() => ({
-    blocked: [...document.querySelectorAll('[data-testid=security-blocked] tbody td[data-label=Since], [data-testid=security-blocked] tbody td[data-label=Until]')].map((cell) => cell.getAttribute('title') ?? ''),
-    reported: [...document.querySelectorAll('[data-testid=security-machines] td[data-label=Reported]')].filter((cell) => cell.textContent?.trim() !== 'never').map((cell) => cell.getAttribute('title') ?? ''),
-    axis: document.querySelector('[data-testid=chart-axis]')?.textContent ?? '',
-  }))
-  check('blocked since/until and last reported carry the UTC time in their tooltips', titles.blocked.length === 2 && titles.reported.length === 3 && [...titles.blocked, ...titles.reported].every((title) => / UTC/.test(title)), JSON.stringify(titles))
-  check('the chart axis says UTC days', titles.axis.includes('UTC days'), titles.axis)
+  await clickTab(b, 'Attacks')
+  const blockedTitle = await b.run(() => [...document.querySelectorAll('[data-testid=security-blocked] tbody td[data-label=Since], [data-testid=security-blocked] tbody td[data-label=Until]')].map((cell) => cell.getAttribute('title') ?? ''))
+  const axis = await b.run(() => document.querySelector('[data-testid=chart-axis]')?.textContent ?? '')
+  await clickTab(b, 'Machines')
+  const reported = await b.run(() => [...document.querySelectorAll('[data-testid=security-machines] td[data-label=Reported]')].filter((cell) => cell.textContent?.trim() !== 'never').map((cell) => cell.getAttribute('title') ?? ''))
+  check('blocked since/until and last reported carry the UTC time in their tooltips', blockedTitle.length === 2 && reported.length === 3 && [...blockedTitle, ...reported].every((title) => / UTC/.test(title)), JSON.stringify({ blockedTitle, reported }))
+  check('the chart axis says UTC days', axis.includes('UTC days'), axis)
 }
 
 async function macWording(b: Browse, base: string) {
@@ -121,14 +128,14 @@ async function macWording(b: Browse, base: string) {
   check('a Mac connection count is typed SSH connections with the explaining tooltip, in the neutral colour', types.length === CONNECTION_ROWS && types.every((tag) => tag.text === 'SSH connections' && tag.title === CONNECTION_TOOLTIP && !tag.warn), JSON.stringify(types))
   check('its detail says how many connections, not tries', (await pageText(b)).includes(`${CONNECTION_COUNT.toLocaleString('en-US')} connections`) && !(await pageText(b)).includes(' tries'))
   await b.shot('security-mac-row-desktop-light.png', true)
-  await open(b, base, '/security')
+  await open(b, base, '/security', 'machines')
   const mac = await rowText(b, MAC)
   check('the machines table says connections for the Mac and keeps plain numbers for Linux', mac.includes(`${CONNECTION_COUNT.toLocaleString('en-US')} connections`) && !(await rowText(b, HEALTHY)).includes('connections') && (await b.run(() => document.querySelector('[data-testid=security-machines] thead')?.textContent ?? '')).includes('Failed logins'), mac)
   check('a note under the table explains the Mac numbers', (await b.run(() => document.querySelector('[data-testid=mac-note]')?.textContent?.trim())) === MAC_NOTE)
 }
 
 async function eventLog(b: Browse, base: string) {
-  await open(b, base, '/security?range=90d')
+  await open(b, base, '/security?range=90d', 'log')
   await waitLogCount(b, PAGE_SIZE)
   check('the log shows 50 rows of 130 with page numbers', (await logCount(b)) === PAGE_SIZE && (await showing(b)) === `Showing 1 to 50 of ${TOTAL_ROWS}` && (await b.run(() => document.querySelectorAll('[data-testid=pagination] ol button').length)) === 3)
   check('the newest row is first', await b.run((selector) => {
@@ -192,18 +199,21 @@ async function eventLog(b: Browse, base: string) {
 
 async function hostile(b: Browse, base: string) {
   await open(b, base, '/security?range=90d&machine=gpu-pc')
+  check('an image tag used as a name is only text, in the top list', (await b.run(() => document.querySelector<HTMLElement>('[data-testid=top-users]')?.innerText ?? '')).includes(HOSTILE_IMG) && (await b.run(() => document.querySelectorAll('.body [onerror]').length === 0)))
+  await clickTab(b, 'Log')
   await waitLogCount(b, PAGE_SIZE)
   const text = await pageText(b)
   check('a hostile user name is shown as text', text.includes(HOSTILE_NAME))
   check('it made no element and ran nothing', await b.run(() => document.querySelector('.body script, .body img') === null && !('__pwned' in window)))
-  check('an image tag used as a name is only text too, in the top list', (await b.run(() => document.querySelector<HTMLElement>('[data-testid=top-users]')?.innerText ?? '')).includes(HOSTILE_IMG) && (await b.run(() => document.querySelectorAll('.body [onerror]').length === 0)))
 }
 
 async function notCollected(b: Browse, base: string, standIn: SecurityStandIn) {
   standIn.missing = true
   await open(b, base, '/security')
   check('when the parent has no security API the banner says nothing is watched', (await pageText(b)).includes(NOT_COLLECTED))
+  await clickTab(b, 'Machines')
   check('every machine is listed and every machine is Not watched', JSON.stringify(await machineRowIds(b)) === JSON.stringify([HEALTHY, WARNING, MAC, OLD_HELPER]) && (await b.run(() => document.querySelectorAll('[data-testid=not-watched]').length)) === 4)
+  await clickTab(b, 'Log')
   check('there are no fake numbers: no chart, no top lists, no blocked list, an honest empty log', await b.run(() => document.querySelector('[data-testid^=chart-]') === null && document.querySelector('[data-testid=top-users]') === null && document.querySelector('[data-testid=log-missing]') !== null))
   const text = await pageText(b)
   check('the sample banner and the sample machines are not shown without the preview address', (await b.run(() => document.querySelector('[data-testid=preview-banner]') === null)) && SAMPLE_MACHINES.every((name) => !text.includes(name)))
@@ -211,7 +221,7 @@ async function notCollected(b: Browse, base: string, standIn: SecurityStandIn) {
 }
 
 async function preview(b: Browse, base: string) {
-  await open(b, base, '/security?preview=1&range=90d')
+  await open(b, base, '/security?preview=1&range=90d', 'machines')
   const text = await pageText(b)
   check('the preview shows the loud sample banner', text.includes(SAMPLE_BANNER) && (await b.run(() => document.querySelector('[data-testid=preview-banner]')?.getAttribute('role') === 'alert')))
   check('the banner stays at the top of the screen when the page is scrolled', await b.run(async () => {

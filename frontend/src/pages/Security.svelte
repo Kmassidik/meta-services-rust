@@ -18,7 +18,7 @@
   import { RANGE_PHRASE, bucketMinutesOf, isShortRange } from '../lib/securityRanges.ts'
   import { Pager } from '../lib/pager.svelte.ts'
   import { SecurityPageData } from '../lib/securityPage.svelte.ts'
-  import { parseSecurityView } from '../lib/securityRoute.ts'
+  import { parseSecurityView, SECURITY_TABS, type SecurityTab } from '../lib/securityRoute.ts'
   import { NOT_COLLECTED_BANNER, anyWatched, infoOf, machineRows, rangeSummary } from '../lib/securityView.ts'
   import { browserZone, makeTimeFormat, type TimeMode } from '../lib/securityTime.ts'
   import type { Machine } from '../lib/types.ts'
@@ -46,6 +46,10 @@
   const buckets = $derived(bucketChart(data.overview?.buckets ?? [], watched, range, now, time.zone, bucketMinutesOf(data.overview?.bucket_minutes ?? null)))
   const collecting = $derived(data.overviewPhase === 'ready' && anyWatched(rows))
   let typed = $state('')
+  const TAB_LABELS: Record<SecurityTab, string> = { attacks: 'Attacks', machines: 'Machines', log: 'Log' }
+  let tab = $state<SecurityTab>(view.tab)
+  // The address wins on arrival; a click updates the address so the choice survives a reload.
+  $effect(() => { tab = view.tab })
   let searched = $state('')
   const pager = new Pager('security-events')
   // A new filter starts at the first page again.
@@ -79,6 +83,11 @@
 
 {#if view.preview}<PreviewBanner {view} />{/if}
 <SecurityHeader {view} bind:timeMode />
+<div class="tabs" role="tablist" aria-label="Security sections">
+  {#each SECURITY_TABS as t (t)}
+    <button type="button" role="tab" class:on={tab === t} aria-selected={tab === t} onclick={() => (tab = t)}>{TAB_LABELS[t]}</button>
+  {/each}
+</div>
 {#if data.overviewPhase === 'missing'}
   <p class="banner" role="status" data-testid="not-collected">{NOT_COLLECTED_BANNER}</p>
 {:else if data.overviewPhase === 'error'}
@@ -96,7 +105,7 @@
       {/if}
     </MetricCard>
   {/if}
-  {#if collecting}
+  {#if collecting && tab === 'attacks'}
     {#if summary}<p class="summary" data-testid="range-summary">{summary}</p>{/if}
     <div class="pair">
       <Recommendations machines={data.overview?.machines ?? []} topAddresses={data.overview?.top_addresses ?? []} />
@@ -108,15 +117,19 @@
       <TopList label="Addresses attacking most" hint="The addresses with the most failed logins in this time range. A Mac does not log addresses, so it is not counted here." rows={data.overview?.top_addresses ?? []} testId="top-addresses" {phrase} />
     </div>
   {/if}
-  {#if data.overviewPhase !== 'loading'}
+  {#if data.overviewPhase !== 'loading' && tab === 'log'}
     <EventLog {data} {infos} {view} {pager} {time} bind:text={typed} />
   {/if}
+
 </div>
 
 <style>
   .summary { margin: 0; font-size: 13px; color: var(--m60); }
   .none { margin: 0; font-size: 13px; color: var(--m60); }
   .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; }
+  .tabs { display: flex; gap: 4px; margin: 0 0 14px; border-bottom: 1px solid var(--line); }
+  .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 14px; font-family: var(--mono); font-size: 12px; color: var(--m50); margin-bottom: -1px; }
+  .tabs button.on { color: var(--text); border-bottom-color: var(--accent-mark); font-weight: 700; }
   .body { min-width: 0; }
   :global(.body > section.tile) { min-width: 0; }
 </style>
