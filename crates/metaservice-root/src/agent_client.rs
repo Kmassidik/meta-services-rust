@@ -88,6 +88,13 @@ impl AgentClient {
 
     /// Where to reach a machine's helper and the token proving who asks.
     pub fn target(&self, machine: &str, scheme: &str, path: &str) -> Result<(String, String), AgentCallFailure> {
+        // A machine whose helper never sent a heartbeat has no recorded endpoint,
+        // but if a tunnel is open to it the calls can still go through.
+        if let Some(Some(port)) = self.tunnels.route(machine) {
+            if let Some(token) = self.tunnel_token(machine)? {
+                return Ok((format!("{scheme}://127.0.0.1:{port}{path}"), token));
+            }
+        }
         let endpoint = self
             .machines
             .endpoint(machine)
@@ -103,6 +110,19 @@ impl AgentClient {
             .open(&endpoint.sealed_command_token)
             .map_err(|_| AgentCallFailure::Unreachable)?;
         Ok((format!("{scheme}://{host}:{port}{path}"), token))
+    }
+
+    /// The command token for a machine row that has no recorded endpoint yet.
+    fn tunnel_token(&self, machine: &str) -> Result<Option<String>, AgentCallFailure> {
+        let sealed = self
+            .machines
+            .command_token(machine)
+            .map_err(|_| AgentCallFailure::Unreachable)?;
+        let Some(sealed) = sealed else { return Ok(None) };
+        self.secrets
+            .open(&sealed)
+            .map(Some)
+            .map_err(|_| AgentCallFailure::Unreachable)
     }
 
     pub async fn call(

@@ -225,6 +225,15 @@ impl MachineStore {
     }
 
     /// Reads one [`MachineSummary`] by `id`.
+    /// The sealed command token for a machine, when the row carries one.
+    pub fn command_token(&self, id: &str) -> Result<Option<String>, DatabaseError> {
+        let rows = self.database.query(
+            "SELECT command_token_sealed FROM machines WHERE id = ?",
+            &[SqlValue::text(id)],
+        )?;
+        Ok(rows.first().and_then(|row| row.optional_string("command_token_sealed")))
+    }
+
     pub fn get(&self, id: &str, now: i64) -> Result<MachineSummary, MachineError> {
         let sql = format!("{MACHINE_SELECT} WHERE id = ?");
         let rows = self.database.query(&sql, &[SqlValue::text(id)])?;
