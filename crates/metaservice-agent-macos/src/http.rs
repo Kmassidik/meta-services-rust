@@ -65,6 +65,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/v1/health", get(handle_health))
         .route("/v1/facts", get(handle_facts))
         .route("/v1/stats", get(handle_stats))
+        .route("/v1/inventory", get(handle_inventory))
         .route("/v1/workloads", get(handle_list_workloads).post(handle_create_workload))
         .route("/v1/workloads/:id", get(handle_get_workload).delete(handle_delete_workload))
         .route("/v1/workloads/:id/start", post(handle_start_workload))
@@ -136,6 +137,18 @@ async fn handle_stats(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
         return r;
     }
     Json(collect_stats()).into_response()
+}
+
+/// Installed-package inventory for the parent's CVE matcher. Read-only.
+async fn handle_inventory(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_auth(&state, &headers) {
+        return r;
+    }
+    // Project roots: the user's home, depth-limited in the collector (4 levels).
+    let roots: Vec<std::path::PathBuf> = std::env::var_os("HOME")
+        .map(|home| vec![std::path::PathBuf::from(home)])
+        .unwrap_or_default();
+    Json(agent_common::inventory::collect("macos", &roots).await).into_response()
 }
 
 async fn handle_list_workloads(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {

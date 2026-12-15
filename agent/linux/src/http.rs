@@ -81,6 +81,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/facts", get(facts))
         .route("/v1/ssh-identities", get(ssh_identities))
         .route("/v1/stats", get(stats))
+        .route("/v1/inventory", get(inventory))
         .route("/v1/security/events", get(crate::security::events))
         .route("/v1/storage", get(storage))
         .route("/v1/storage/scan", post(storage_scan))
@@ -249,6 +250,13 @@ async fn ssh_identities() -> Response {
 
 /// The machine's real state now. Reading files and running `nvidia-smi` blocks, so it runs off the async threads.
 /// `?processes=0` skips the program list (and the walk through /proc that makes it); `1` or nothing keeps it; anything else is a 400.
+async fn inventory() -> Response {
+    let roots: Vec<std::path::PathBuf> = std::env::var_os("HOME")
+        .map(|home| vec![std::path::PathBuf::from(home)])
+        .unwrap_or_default();
+    Json(agent_common::inventory::collect("linux", &roots).await).into_response()
+}
+
 async fn stats(State(app): State<Arc<App>>, RawQuery(query): RawQuery) -> Response {
     let with_processes = match wants_processes(query.as_deref()) {
         Ok(wanted) => wanted,

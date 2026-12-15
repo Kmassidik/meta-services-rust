@@ -30,8 +30,10 @@
     updates: 'Pending updates',
     pf_blocklist: 'Firewall ban list',
     reachable: 'Reachable',
+    cve_match: 'CVE scan',
+    'cve-scope': 'CVE scan scope',
   }
-  const labelOf = (check: string) => LABELS[check] ?? check
+  const labelOf = (check: string) => (check.startsWith('cve:') ? `CVE in ${check.slice(4)}` : LABELS[check] ?? check)
   const worst = (f: MachineAudit) => (f.findings.some((x) => x.status === 'fail' || x.status === 'error') ? 'fail' : f.findings.some((x) => x.status === 'warn') ? 'warn' : 'ok')
   const counts = (f: MachineAudit) => ({
     ok: f.findings.filter((x) => x.status === 'ok').length,

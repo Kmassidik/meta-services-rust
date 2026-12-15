@@ -325,11 +325,13 @@ impl Services {
             config.security_poll_seconds,
         );
         let security_audit = SecurityAuditService::new(
+            agent_client.clone(),
             remote_ssh.clone(),
             remote_machines.clone(),
             SecurityScanStore::new(database.clone()),
             clock.clone(),
             config.audit_interval_hours,
+            reqwest::Client::new(),
         );
 
         Self {

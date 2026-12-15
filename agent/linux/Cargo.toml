@@ -10,6 +10,7 @@ name = "metaservice-agent"
 path = "src/main.rs"
 
 [dependencies]
+agent-common = { path = "../../crates/agent-common" }
 axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "json", "ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "net", "fs", "signal", "sync"] }
 serde = { version = "1", features = ["derive"] }
