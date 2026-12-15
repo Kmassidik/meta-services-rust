@@ -157,7 +157,7 @@ fn linux_shaped_stats() -> serde_json::Value {
     let (load_one, load_five, load_fifteen) = load_avg_via_sysctl();
     let cpu_brand = read_cpu_brand();
     let (process_count, processes) = top_processes_via_ps();
-    let (gpu_util, gpu_mem_used) = gpu_stats_via_ioreg();
+    let (gpu_util, _gpu_mem_used) = gpu_stats_via_ioreg();
     let disk_io = disk_io_via_ioreg();
     let mut body = serde_json::json!({
         "taken_at": taken_at,
@@ -191,8 +191,8 @@ fn linux_shaped_stats() -> serde_json::Value {
         "gpus": [{
             "name": cpu_brand,
             "utilization_percent": gpu_util,
-            "memory_used_bytes": gpu_mem_used,
-            "memory_total_bytes": memory.total_bytes,
+            "memory_used_bytes": null,
+            "memory_total_bytes": null,
             "temperature_celsius": null,
             "vendor": "Apple",
         }],
