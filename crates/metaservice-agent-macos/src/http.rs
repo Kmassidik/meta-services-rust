@@ -153,7 +153,11 @@ fn linux_shaped_stats() -> serde_json::Value {
         .iter()
         .fold((0u64, 0u64), |(rx, tx), i| (rx + i.rx_bytes, tx + i.tx_bytes));
     let memory = &stats.memory;
-    serde_json::json!({
+    let (load_one, load_five, load_fifteen) = load_avg_via_sysctl();
+    let cpu_brand = read_cpu_brand();
+    let processes = top_processes_via_ps();
+    let process_count = processes.len() as i64;
+    let mut body = serde_json::json!({
         "taken_at": taken_at,
         "measuring": false,
         "uptime_seconds": uptime_seconds,
@@ -161,7 +165,7 @@ fn linux_shaped_stats() -> serde_json::Value {
             "core_count": read_cpu_cores(),
             "total_percent": stats.cpu_percent,
             "cores_percent": null,
-            "load": {"one": null, "five": null, "fifteen": null},
+            "load": {"one": load_one, "five": load_five, "fifteen": load_fifteen},
             "breakdown": null,
         },
         "memory": {
@@ -182,9 +186,83 @@ fn linux_shaped_stats() -> serde_json::Value {
             "primary_received_bytes_per_second": null,
             "primary_sent_bytes_per_second": null,
         },
-        "process_count": null,
-        "processes": [],
-    })
+        "gpus": [{
+            "name": cpu_brand,
+            "utilization_percent": null,
+            "memory_used_bytes": null,
+            "memory_total_bytes": memory.total_bytes,
+            "temperature_celsius": null,
+            "vendor": "Apple",
+        }],
+        "process_count": process_count,
+        "processes": processes,
+    });
+    if let Some(wall) = &stats.wall_power {
+        body["input_voltage"] = serde_json::json!(wall.volts);
+        body["input_current"] = serde_json::json!(wall.amps);
+        body["input_watts"] = serde_json::json!(wall.watts);
+        body["power_watts"] = serde_json::json!(wall.watts);
+    }
+    if let Some(soc) = &stats.soc_power {
+        body["cpu_power_watts"] = serde_json::json!(soc.cpu_watts);
+        body["gpu_power_watts"] = serde_json::json!(soc.gpu_watts);
+        if body.get("power_watts").is_none() {
+            body["power_watts"] = serde_json::json!(soc.package_watts);
+        }
+    }
+    body
+}
+
+/// Reads 1/5/15 minute load averages via `sysctl -n vm.loadavg`.
+fn load_avg_via_sysctl() -> (Option<f64>, Option<f64>, Option<f64>) {
+    let output = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "vm.loadavg"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    let nums: Vec<f64> = output
+        .replace(['{', '}'], " ")
+        .split_whitespace()
+        .filter_map(|t| t.parse::<f64>().ok())
+        .collect();
+    (nums.first().copied(), nums.get(1).copied(), nums.get(2).copied())
+}
+
+/// Reads top processes via `/bin/ps` for the Live tab.
+fn top_processes_via_ps() -> Vec<serde_json::Value> {
+    let Ok(out) = std::process::Command::new("/bin/ps")
+        .args(["-axo", "pid=,user=,%cpu=,rss=,comm="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(f64, serde_json::Value)> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid: i64 = parts.next()?.parse().ok()?;
+            let user = parts.next()?.to_string();
+            let cpu: f64 = parts.next()?.parse().ok()?;
+            let rss_kb: i64 = parts.next()?.parse().ok()?;
+            let comm = parts.collect::<Vec<_>>().join(" ");
+            let name = comm.rsplit('/').next().unwrap_or(&comm).to_string();
+            if name.is_empty() {
+                return None;
+            }
+            Some((
+                cpu,
+                serde_json::json!({
+                    "pid": pid,
+                    "name": name,
+                    "user": user,
+                    "cpu_percent": cpu,
+                    "memory_bytes": rss_kb.saturating_mul(1024),
+                }),
+            ))
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    rows.into_iter().take(20).map(|(_, v)| v).collect()
 }
 
 /// Reads uptime seconds via sysctl `kern.boottime`.
@@ -376,16 +454,13 @@ async fn handle_get_storage(State(state): State<Arc<AppState>>, headers: HeaderM
     if let Err(r) = require_auth(&state, &headers) {
         return r;
     }
-    let cached = state.storage_scan.lock().clone();
-    match cached {
-        Some(scan) => Json(scan).into_response(),
-        None => Json(StorageScanResponse {
-            scanned_at: Utc::now().to_rfc3339(),
-            total_bytes: 0,
-            entries: Vec::new(),
-        })
-        .into_response(),
+    let storage_path = state.state_files.storage_json_path();
+    if let Ok(raw) = std::fs::read_to_string(&storage_path) {
+        if let Ok(map) = serde_json::from_str::<serde_json::Value>(&raw) {
+            return Json(serde_json::json!({ "scanning": false, "map": map })).into_response();
+        }
     }
+    Json(serde_json::json!({ "scanning": false })).into_response()
 }
 
 async fn handle_scan_storage(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -456,8 +531,35 @@ async fn handle_ssh_identities(State(state): State<Arc<AppState>>, headers: Head
     if let Err(r) = require_auth(&state, &headers) {
         return r;
     }
-    let list: Vec<SshIdentity> = Vec::new();
-    Json(list).into_response()
+    let home = std::env::var("HOME").unwrap_or_default();
+    let path = format!("{home}/.ssh/authorized_keys");
+    let identities: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                return None;
+            }
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            let key_idx = parts.iter().position(|p| p.starts_with("ssh-") || p.starts_with("ecdsa-") || p.starts_with("sk-"))?;
+            let key_type = parts[key_idx];
+            let comment = parts.get(key_idx + 2).copied().unwrap_or("");
+            Some(serde_json::json!({
+                "id": format!("key-{}", idx + 1),
+                "type": key_type,
+                "comment": comment,
+            }))
+        })
+        .collect();
+    let count = identities.len();
+    Json(serde_json::json!({
+        "identities": identities,
+        "count": count,
+        "path": path,
+    }))
+    .into_response()
 }
 
 async fn handle_external_services(
@@ -467,8 +569,7 @@ async fn handle_external_services(
     if let Err(r) = require_auth(&state, &headers) {
         return r;
     }
-    let list: Vec<ExternalService> = Vec::new();
-    Json(list).into_response()
+    Json(serde_json::json!({ "services": [] })).into_response()
 }
 
 async fn handle_external_service_one(
