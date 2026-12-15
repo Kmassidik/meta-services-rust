@@ -73,6 +73,9 @@ impl SshArguments {
     pub fn tunnel(target: &RemoteTarget, key_path: &str, known_hosts: &str, local_port: i64, remote_port: i64, reverse_port: Option<i64>) -> Vec<String> {
         let auth = SshAuth::Key { path: key_path.to_string() };
         let mut args = Self::common(target, &auth, known_hosts);
+        // A dropped tunnel flaps the machine's online status in the panel;
+        // tolerate short network hiccups instead of killing the session.
+        args.extend(Self::strings(&["-o", "ServerAliveCountMax=6"]));
         args.extend(Self::reverse(reverse_port));
         args.extend(Self::strings(&["-N", "-o", "ExitOnForwardFailure=yes", "-L"]));
         args.push(format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"));
