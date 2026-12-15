@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The top of the Security page: its name, one line saying what it is for, the time range, and the link to the sample data.
+  // The top of the Security page: its name, the time range and the time-zone switch.
   import { securityHref, type SecurityView } from '../../lib/securityRoute.ts'
   import { RANGES, RANGE_LABELS, type SecurityRange } from '../../lib/securityTypes.ts'
   import { TIME_MODES, TIME_MODE_LABELS, type TimeMode } from '../../lib/securityTime.ts'
@@ -26,14 +26,8 @@
     </div>
   </div>
 </div>
-<p class="what">
-  Who is trying to log in to your machines, what was blocked, and whether the basic settings are safe. Read only.
-</p>
-
 <style>
   .ranges { max-width: 100%; overflow-x: auto; }
   .ranges button { padding: 8px 11px; white-space: nowrap; }
   .sp { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
-  .what { margin: 0; padding: 12px 28px 0; font-size: 13px; color: var(--m60); display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: baseline; }
-  @media (max-width: 820px) { .what { padding: 12px 16px 0; } }
 </style>
