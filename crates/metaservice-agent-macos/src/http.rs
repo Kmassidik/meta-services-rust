@@ -152,11 +152,11 @@ fn linux_shaped_stats() -> serde_json::Value {
         .network
         .iter()
         .fold((0u64, 0u64), |(rx, tx), i| (rx + i.rx_bytes, tx + i.tx_bytes));
+    let (rx_bps, tx_bps) = net_speed_delta(received_total, sent_total);
     let memory = &stats.memory;
     let (load_one, load_five, load_fifteen) = load_avg_via_sysctl();
     let cpu_brand = read_cpu_brand();
-    let processes = top_processes_via_ps();
-    let process_count = processes.len() as i64;
+    let (process_count, processes) = top_processes_via_ps();
     let mut body = serde_json::json!({
         "taken_at": taken_at,
         "measuring": false,
@@ -180,11 +180,11 @@ fn linux_shaped_stats() -> serde_json::Value {
         "network": {
             "received_total_bytes": received_total,
             "sent_total_bytes": sent_total,
-            "received_bytes_per_second": null,
-            "sent_bytes_per_second": null,
+            "received_bytes_per_second": rx_bps,
+            "sent_bytes_per_second": tx_bps,
             "primary_interface": null,
-            "primary_received_bytes_per_second": null,
-            "primary_sent_bytes_per_second": null,
+            "primary_received_bytes_per_second": rx_bps,
+            "primary_sent_bytes_per_second": tx_bps,
         },
         "gpus": [{
             "name": cpu_brand,
@@ -228,13 +228,35 @@ fn load_avg_via_sysctl() -> (Option<f64>, Option<f64>, Option<f64>) {
     (nums.first().copied(), nums.get(1).copied(), nums.get(2).copied())
 }
 
-/// Reads top processes via `/bin/ps` for the Live tab.
-fn top_processes_via_ps() -> Vec<serde_json::Value> {
+/// Computes `(rx_bytes_per_sec, tx_bytes_per_sec)` from the previous sample.
+fn net_speed_delta(rx: u64, tx: u64) -> (Option<f64>, Option<f64>) {
+    static PREV_NET: std::sync::Mutex<Option<(Instant, u64, u64)>> = std::sync::Mutex::new(None);
+    let now = Instant::now();
+    let mut guard = PREV_NET.lock().unwrap_or_else(|e| e.into_inner());
+    let speeds = if let Some((prev_at, prev_rx, prev_tx)) = *guard {
+        let dt = now.duration_since(prev_at).as_secs_f64();
+        if dt >= 0.2 {
+            (
+                Some(rx.saturating_sub(prev_rx) as f64 / dt),
+                Some(tx.saturating_sub(prev_tx) as f64 / dt),
+            )
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+    *guard = Some((now, rx, tx));
+    speeds
+}
+
+/// Reads `(total_process_count, top_20_processes)` via `/bin/ps` for the Live tab.
+fn top_processes_via_ps() -> (i64, Vec<serde_json::Value>) {
     let Ok(out) = std::process::Command::new("/bin/ps")
         .args(["-axo", "pid=,user=,%cpu=,rss=,comm="])
         .output()
     else {
-        return Vec::new();
+        return (0, Vec::new());
     };
     let mut rows: Vec<(f64, serde_json::Value)> = String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -261,8 +283,9 @@ fn top_processes_via_ps() -> Vec<serde_json::Value> {
             ))
         })
         .collect();
+    let total = rows.len() as i64;
     rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    rows.into_iter().take(20).map(|(_, v)| v).collect()
+    (total, rows.into_iter().take(20).map(|(_, v)| v).collect())
 }
 
 /// Reads uptime seconds via sysctl `kern.boottime`.
@@ -304,7 +327,15 @@ fn disks_via_df() -> serde_json::Value {
         }
         let Some(mount_str) = cols.last() else { continue };
         let mount = mount_str.to_string();
-        if !mount.starts_with('/') {
+        if !mount.starts_with('/')
+            || mount == "/dev"
+            || mount.starts_with("/System/Volumes/VM")
+            || mount.starts_with("/System/Volumes/Preboot")
+            || mount.starts_with("/System/Volumes/Update")
+            || mount.starts_with("/System/Volumes/xarts")
+            || mount.starts_with("/System/Volumes/iSCPreboot")
+            || mount.starts_with("/System/Volumes/Hardware")
+        {
             continue;
         }
         let total: u64 = cols[1].parse().unwrap_or(0);
@@ -569,7 +600,7 @@ async fn handle_external_services(
     if let Err(r) = require_auth(&state, &headers) {
         return r;
     }
-    Json(serde_json::json!({ "services": [] })).into_response()
+    Json(serde_json::json!({ "services": [], "warnings": [] })).into_response()
 }
 
 async fn handle_external_service_one(
@@ -587,6 +618,22 @@ async fn handle_leave(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
     if let Err(r) = require_auth(&state, &headers) {
         return r;
     }
+    let state_dir = state.state_files.root().to_path_buf();
+    let box_dir = state_dir.parent().unwrap_or(&state_dir).to_path_buf();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        if let Ok(home) = std::env::var("HOME") {
+            let plist = format!("{home}/Library/LaunchAgents/io.metaservice.agent.plist");
+            let uid = unsafe { libc::getuid() };
+            let _ = std::process::Command::new("/bin/launchctl")
+                .args(["bootout", &format!("gui/{uid}/io.metaservice.agent")])
+                .status();
+            let _ = std::fs::remove_file(&plist);
+        }
+        let _ = std::fs::remove_file(state_dir.join("agent.pid"));
+        let _ = std::fs::remove_dir_all(&box_dir);
+        std::process::exit(0);
+    });
     Json(LeaveResponse {
         status: "accepted".to_string(),
         message: "leave scheduled".to_string(),
@@ -603,11 +650,29 @@ async fn handle_update(
         return r;
     }
     match validate_macos_update_binary(std::path::Path::new(&req.binary_path), &req.expected_sha256) {
-        Ok(sha) => Json(serde_json::json!({
-            "status": "validated",
-            "sha256": sha,
-        }))
-        .into_response(),
+        Ok(sha) => {
+            let src = std::path::PathBuf::from(&req.binary_path);
+            let dst = std::env::current_exe().ok();
+            let box_dir = state.state_files.root().parent().map(|p| p.to_path_buf());
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                if let Some(dst) = dst {
+                    let _ = std::fs::copy(&src, &dst);
+                }
+                if let Some(box_dir) = box_dir {
+                    let _ = std::process::Command::new("/bin/sh")
+                        .arg(box_dir.join("start.sh"))
+                        .current_dir(&box_dir)
+                        .spawn();
+                }
+                std::process::exit(0);
+            });
+            Json(serde_json::json!({
+                "status": "validated",
+                "sha256": sha,
+            }))
+            .into_response()
+        }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -620,7 +685,7 @@ async fn handle_host_terminal(
     if let Err(r) = require_auth(&state, &headers) {
         return r;
     }
-    ws.on_upgrade(|socket| terminal_echo_session(socket, "host".to_string()))
+    ws.on_upgrade(|socket| terminal_pty_session(socket, None))
 }
 
 async fn handle_workload_terminal(
@@ -632,19 +697,53 @@ async fn handle_workload_terminal(
     if let Err(r) = require_auth(&state, &headers) {
         return r;
     }
-    ws.on_upgrade(move |socket| terminal_echo_session(socket, id))
+    ws.on_upgrade(move |socket| terminal_pty_session(socket, Some(id)))
 }
 
-async fn terminal_echo_session(mut socket: WebSocket, target: String) {
-    let _ = socket
-        .send(Message::Text(format!("connected:{target}")))
-        .await;
-    while let Some(Ok(msg)) = socket.recv().await {
-        if let Message::Close(_) = msg {
-            break;
-        }
-        if socket.send(msg).await.is_err() {
-            break;
+async fn terminal_pty_session(mut socket: WebSocket, workload: Option<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut cmd = tokio::process::Command::new("/usr/bin/script");
+    cmd.args(["-q", "/dev/null"]);
+    if let Some(id) = workload {
+        cmd.args(["/usr/local/bin/container", "exec", "-it", &id, "/bin/sh"]);
+    } else {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        cmd.args([&shell, "-l"]);
+    }
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let Ok(mut child) = cmd.spawn() else {
+        let _ = socket.send(Message::Text("failed to start shell".to_string())).await;
+        return;
+    };
+    let Some(mut stdin) = child.stdin.take() else { return };
+    let Some(mut stdout) = child.stdout.take() else { return };
+    let mut buf = [0u8; 4096];
+    loop {
+        tokio::select! {
+            n = stdout.read(&mut buf) => {
+                match n {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if socket.send(Message::Binary(buf[..n].to_vec())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(Message::Text(t))) => {
+                        if stdin.write_all(t.as_bytes()).await.is_err() { break; }
+                    }
+                    Some(Ok(Message::Binary(b))) => {
+                        if stdin.write_all(&b).await.is_err() { break; }
+                    }
+                    _ => break,
+                }
+            }
         }
     }
+    let _ = child.kill().await;
 }

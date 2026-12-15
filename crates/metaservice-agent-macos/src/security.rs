@@ -46,7 +46,19 @@ impl SshFileTailSource {
     pub fn read_since(&self, cursor: Option<&str>) -> Result<(String, Vec<SecurityEvent>), String> {
         let mut file = match File::open(&self.path) {
             Ok(f) => f,
-            Err(_) => return Ok((Self::format_cursor(0), Vec::new())),
+            Err(_) => {
+                if self.path == default_ssh_log_path() {
+                    if let Ok(out) = std::process::Command::new("/usr/bin/log")
+                        .args(["show", "--predicate", "process == \"sshd\"", "--last", "1h", "--style", "syslog"])
+                        .output()
+                    {
+                        let text = String::from_utf8_lossy(&out.stdout);
+                        let events = parse_sshd_lines(&text);
+                        return Ok((Self::format_cursor(text.len() as u64), events));
+                    }
+                }
+                return Ok((Self::format_cursor(0), Vec::new()));
+            }
         };
         let file_len = file
             .metadata()

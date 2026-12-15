@@ -22,16 +22,18 @@ pub struct VmPageCounts {
     pub external_pages: u64,
 }
 
-/// Computes macOS memory stats matching BUGLOG 2026-12-03:
-/// - `reclaimable = (inactive + speculative + purgeable + external) * page_size`
-/// - `used = total - free - cached` (saturating)
+/// Computes macOS memory stats without double-counting `inactive_pages` against `external_pages`:
+/// - `free = (free_pages + speculative_pages) * page_size`
+/// - `cached = (external_pages + purgeable_pages) * page_size` (reclaimable file-backed + purgeable)
+/// - `used = total - free - cached` (matches macOS Activity Monitor: app anonymous + wired + compressed)
 pub fn calculate_memory(counts: VmPageCounts) -> MemoryStats {
-    let free_bytes = counts.free_pages.saturating_mul(counts.page_size);
-    let reclaimable_pages = counts
-        .inactive_pages
+    let free_bytes = counts
+        .free_pages
         .saturating_add(counts.speculative_pages)
-        .saturating_add(counts.purgeable_pages)
-        .saturating_add(counts.external_pages);
+        .saturating_mul(counts.page_size);
+    let reclaimable_pages = counts
+        .external_pages
+        .saturating_add(counts.purgeable_pages);
     let cached_bytes = reclaimable_pages.saturating_mul(counts.page_size);
     let used_bytes = counts
         .total_bytes
@@ -187,6 +189,59 @@ pub fn read_total_ram_bytes() -> u64 {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn read_cpu_percent() -> f64 {
+    use mach2::kern_return::KERN_SUCCESS;
+    use mach2::mach_init::mach_host_self;
+    use mach2::mach_types::host_t;
+    use mach2::message::mach_msg_type_number_t;
+    use std::sync::Mutex;
+
+    const HOST_CPU_LOAD_INFO: i32 = 3;
+    static PREV_TICKS: Mutex<Option<[u32; 4]>> = Mutex::new(None);
+
+    extern "C" {
+        fn host_statistics(
+            host_priv: host_t,
+            flavor: i32,
+            host_info_out: *mut i32,
+            host_info_out_cnt: *mut mach_msg_type_number_t,
+        ) -> i32;
+    }
+
+    let mut ticks = [0u32; 4]; // [user, system, idle, nice]
+    let mut count: mach_msg_type_number_t = 4;
+    let kr = unsafe {
+        host_statistics(
+            mach_host_self(),
+            HOST_CPU_LOAD_INFO,
+            ticks.as_mut_ptr().cast(),
+            &mut count,
+        )
+    };
+    if kr != KERN_SUCCESS {
+        return 0.0;
+    }
+    let mut guard = PREV_TICKS.lock().unwrap_or_else(|e| e.into_inner());
+    let pct = if let Some(prev) = *guard {
+        let d_user = ticks[0].wrapping_sub(prev[0]) as u64;
+        let d_sys = ticks[1].wrapping_sub(prev[1]) as u64;
+        let d_idle = ticks[2].wrapping_sub(prev[2]) as u64;
+        let d_nice = ticks[3].wrapping_sub(prev[3]) as u64;
+        let total = d_user + d_sys + d_idle + d_nice;
+        if total > 0 {
+            ((d_user + d_sys + d_nice) as f64 / total as f64) * 100.0
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    *guard = Some(ticks);
+    pct
+}
+
+#[cfg(not(target_os = "macos"))]
 fn read_cpu_percent() -> f64 {
     0.0
 }
