@@ -18,7 +18,8 @@
   import { RANGE_PHRASE, bucketMinutesOf, isShortRange } from '../lib/securityRanges.ts'
   import { Pager } from '../lib/pager.svelte.ts'
   import { SecurityPageData } from '../lib/securityPage.svelte.ts'
-  import { parseSecurityView, SECURITY_TABS, type SecurityTab } from '../lib/securityRoute.ts'
+  import { parseSecurityView, securityHref, SECURITY_TABS, type SecurityTab } from '../lib/securityRoute.ts'
+  import AuditScan from '../components/security/AuditScan.svelte'
   import { NOT_COLLECTED_BANNER, anyWatched, infoOf, machineRows, rangeSummary } from '../lib/securityView.ts'
   import { browserZone, makeTimeFormat, type TimeMode } from '../lib/securityTime.ts'
   import type { Machine } from '../lib/types.ts'
@@ -46,10 +47,9 @@
   const buckets = $derived(bucketChart(data.overview?.buckets ?? [], watched, range, now, time.zone, bucketMinutesOf(data.overview?.bucket_minutes ?? null)))
   const collecting = $derived(data.overviewPhase === 'ready' && anyWatched(rows))
   let typed = $state('')
-  const TAB_LABELS: Record<SecurityTab, string> = { attacks: 'Attacks', machines: 'Machines', log: 'Log' }
-  let tab = $state<SecurityTab>(view.tab)
-  // The address wins on arrival; a click updates the address so the choice survives a reload.
-  $effect(() => { tab = view.tab })
+  const TAB_LABELS: Record<SecurityTab, string> = { attacks: 'Attacks', machines: 'Machines', log: 'Log', audit: 'Audit' }
+  const tab = $derived(view.tab)
+  const pickTab = (t: SecurityTab) => { location.hash = securityHref({ tab: t }).slice(1) }
   let searched = $state('')
   const pager = new Pager('security-events')
   // A new filter starts at the first page again.
@@ -85,7 +85,7 @@
 <SecurityHeader {view} bind:timeMode />
 <div class="tabs" role="tablist" aria-label="Security sections">
   {#each SECURITY_TABS as t (t)}
-    <button type="button" role="tab" class:on={tab === t} aria-selected={tab === t} onclick={() => (tab = t)}>{TAB_LABELS[t]}</button>
+    <button type="button" role="tab" class:on={tab === t} aria-selected={tab === t} onclick={() => pickTab(t)}>{TAB_LABELS[t]}</button>
   {/each}
 </div>
 {#if data.overviewPhase === 'missing'}
@@ -119,6 +119,9 @@
   {/if}
   {#if data.overviewPhase !== 'loading' && tab === 'log'}
     <EventLog {data} {infos} {view} {pager} {time} bind:text={typed} />
+  {/if}
+  {#if tab === 'audit'}
+    <AuditScan {now} {timeMode} />
   {/if}
 
 </div>

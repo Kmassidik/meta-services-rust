@@ -152,6 +152,7 @@ pub fn spawn_background_loops(state: &AppState) {
     state.latency.clone().spawn_prober();
     state.office.clone().spawn_sampler();
     state.security.clone().spawn_puller();
+    state.security_audit.clone().spawn();
 }
 
 /// Runs both listeners; if either fails or stops, the other is cancelled.

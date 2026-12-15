@@ -29,6 +29,7 @@ const TRUTHY: [&str; 3] = ["yes", "true", "1"];
 const OWNER_ONLY_MASK: u32 = 0o077;
 const REMOTE_TRIES_RANGE: RangeInclusive<i64> = 1..=60;
 const INTERVAL_RANGE: RangeInclusive<i64> = 1..=3600;
+const AUDIT_HOURS_RANGE: RangeInclusive<i64> = 1..=24;
 const MAX_HOST_NAME: usize = 253;
 const LOOPBACK_ONLY: &str = "the operator listener has no sign-in, so it must bind to this machine (127.0.0.1); put a proxy with its own access control in front for remote use";
 
@@ -214,6 +215,12 @@ pub fn apply_env(env: &HashMap<String, String>, config: &mut RootConfig) -> Resu
         "SECURITY_POLL_SECONDS",
         INTERVAL_RANGE,
         config.security_poll_seconds,
+    )?;
+    config.audit_interval_hours = number(
+        env.get("MS_AUDIT_INTERVAL_HOURS"),
+        "MS_AUDIT_INTERVAL_HOURS",
+        AUDIT_HOURS_RANGE,
+        config.audit_interval_hours,
     )?;
     apply_sandboxes(env, config)?;
     apply_join_share(env, config)?;

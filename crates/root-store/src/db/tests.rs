@@ -6,7 +6,7 @@ use std::path::Path;
 const NOW: i64 = 1_800_000_000;
 
 #[test]
-fn migrations_run_once_preserve_data_and_have_exact_35_rows_at_v36() {
+fn migrations_run_once_preserve_data_and_have_exact_36_steps_at_v37() {
     let db = Database::open_in_memory().expect("open db");
     Migrations::migrate(&db).expect("first migrate");
     MachineStore::new(&db)
@@ -28,7 +28,7 @@ fn migrations_run_once_preserve_data_and_have_exact_35_rows_at_v36() {
         db.query("SELECT COUNT(*) AS steps FROM schema_version", &[])
             .expect("q")[0]
             .int("steps"),
-        35
+        36
     );
     let versions: Vec<i64> = db
         .query("SELECT version FROM schema_version ORDER BY version", &[])
@@ -38,7 +38,7 @@ fn migrations_run_once_preserve_data_and_have_exact_35_rows_at_v36() {
         .collect();
     assert!(!versions.contains(&15), "step 15 was skipped");
     assert_eq!(versions.first(), Some(&1));
-    assert_eq!(versions.last(), Some(&36));
+    assert_eq!(versions.last(), Some(&37));
 }
 
 #[test]

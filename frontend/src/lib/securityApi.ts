@@ -4,6 +4,7 @@ import { ApiError, getUnchecked } from './api.ts'
 import { parseEvents, parseOverview } from './securityParse.ts'
 import type { EventQuery, EventsPage, SecurityOverview, SecurityRange } from './securityTypes.ts'
 
+export const AUDIT_PATH = '/api/security/audit'
 export const OVERVIEW_PATH = '/api/security/overview'
 export const EVENTS_PATH = '/api/security/events'
 const NOT_FOUND = 404
@@ -44,3 +45,17 @@ export const getSecurityEvents = (query: EventQuery): Promise<EventsPage | null>
 
 /** The real parent. It never touches the sample data. */
 export const realSource: SecuritySource = { overview: getSecurityOverview, events: getSecurityEvents }
+
+export interface AuditFinding { check: string; status: 'ok' | 'warn' | 'fail' | 'error'; detail: string }
+export interface MachineAudit { machine: string; run_id: number; finished_at: number; findings: AuditFinding[] }
+
+export const auditPath = (machine?: string): string => (machine ? `${AUDIT_PATH}?${new URLSearchParams({ machine })}` : AUDIT_PATH)
+
+export const getSecurityAudit = async (): Promise<MachineAudit[] | null> => {
+  try {
+    const answer = await getUnchecked(auditPath())
+    return (answer as { scans: MachineAudit[] }).scans ?? []
+  } catch {
+    return null
+  }
+}

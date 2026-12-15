@@ -17,6 +17,7 @@ pub const DEFAULT_SANDBOX_DOMAIN: &str = "ruvio.site";
 pub const DEFAULT_PUBLIC_URL: &str = "http://localhost:9100";
 pub const HISTORY_INTERVAL_DEFAULT: i64 = 10;
 pub const SECURITY_POLL_DEFAULT: i64 = 60;
+pub const AUDIT_INTERVAL_DEFAULT: i64 = 4;
 pub const SESSION_COOKIE_PLAIN: &str = "ms_session";
 pub const SESSION_COOKIE_SECURE: &str = "__Host-ms_session";
 
@@ -56,6 +57,8 @@ pub struct RootConfig {
     pub remote_tries_per_minute: i64,
     pub history_interval_seconds: i64,
     pub security_poll_seconds: i64,
+    /// Hours between full security audits of every machine.
+    pub audit_interval_hours: i64,
     pub env_file: String,
     pub sandbox_domain: String,
     pub join_share_admin_url: Option<String>,
@@ -81,6 +84,7 @@ impl RootConfig {
             remote_tries_per_minute: 4,
             history_interval_seconds: HISTORY_INTERVAL_DEFAULT,
             security_poll_seconds: SECURITY_POLL_DEFAULT,
+            audit_interval_hours: AUDIT_INTERVAL_DEFAULT,
             env_file: DEFAULT_ENV_FILE.into(),
             sandbox_domain: DEFAULT_SANDBOX_DOMAIN.into(),
             join_share_admin_url: None,

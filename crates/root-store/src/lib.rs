@@ -2,6 +2,8 @@
 
 pub mod apps;
 pub mod audit;
+pub mod security_scan;
+pub use security_scan::{MachineScanSummary, ScanFinding, ScanRun, SecurityScanStore};
 pub mod auth;
 pub mod bundles;
 pub mod commands;
@@ -50,7 +52,7 @@ pub use ssh_keys::{
 };
 
 /// Latest schema version in `root.sqlite3`.
-pub const ROOT_SCHEMA_VERSION: i64 = 36;
+pub const ROOT_SCHEMA_VERSION: i64 = 37;
 
 /// Latest schema version in `security.sqlite3`.
 pub const SECURITY_SCHEMA_VERSION: i64 = 2;
@@ -61,9 +63,9 @@ mod tests {
 
     #[test]
     fn schema_versions_match_production() {
-        assert_eq!(ROOT_SCHEMA_VERSION, 36);
-        assert_eq!(Migrations::LATEST, 36);
-        assert_eq!(Migrations::STEP_COUNT, 35);
+        assert_eq!(ROOT_SCHEMA_VERSION, Migrations::LATEST);
+        assert_eq!(Migrations::LATEST, 37);
+        assert_eq!(Migrations::STEP_COUNT, 36);
         assert_eq!(SECURITY_SCHEMA_VERSION, 2);
         assert_eq!(SecurityDatabase::LATEST, 2);
     }

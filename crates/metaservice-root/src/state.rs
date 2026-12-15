@@ -28,6 +28,8 @@ use root_store::mcp_store::{
 use root_store::sandboxes_store::{
     ApiKeyStore, SandboxPortStore, SandboxStore, SandboxUsageStore, TeamStore,
 };
+use crate::security_audit::SecurityAuditService;
+use root_store::security_scan::SecurityScanStore;
 use root_store::security_store::{SecurityNotifierStore, SecurityStore};
 use root_store::telemetry_store::{LatencyStore, NetMinuteStore, OfficeMinuteStore};
 use root_store::{
@@ -82,6 +84,7 @@ pub struct Services {
     pub net_usage: NetUsageCollector,
     pub office: OfficeBandwidthService,
     pub security: SecurityService,
+    pub security_audit: SecurityAuditService,
     pub mcp: McpService,
     pub sandboxes: SandboxService,
 }
@@ -321,6 +324,13 @@ impl Services {
             clock.clone(),
             config.security_poll_seconds,
         );
+        let security_audit = SecurityAuditService::new(
+            remote_ssh.clone(),
+            remote_machines.clone(),
+            SecurityScanStore::new(database.clone()),
+            clock.clone(),
+            config.audit_interval_hours,
+        );
 
         Self {
             config,
@@ -363,6 +373,7 @@ impl Services {
             net_usage,
             office,
             security,
+            security_audit,
             mcp,
             sandboxes,
         }

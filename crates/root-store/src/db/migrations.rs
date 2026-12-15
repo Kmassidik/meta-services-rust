@@ -290,11 +290,28 @@ const STEPS: &[MigrationStep] = &[
         );
     "#),
     step(36, "DROP TABLE IF EXISTS scan_results; DROP TABLE IF EXISTS scan_runs;"),
+    step(37, r#"
+        CREATE TABLE audit_runs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          started_at INTEGER NOT NULL,
+          finished_at INTEGER
+        );
+        CREATE TABLE audit_findings (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          run_id INTEGER NOT NULL REFERENCES audit_runs(id) ON DELETE CASCADE,
+          machine TEXT NOT NULL,
+          check_name TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('ok','warn','fail','error')),
+          detail TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX audit_findings_unique ON audit_findings (run_id, machine, check_name);
+        CREATE INDEX audit_findings_by_run ON audit_findings (run_id);
+    "#),
 ];
 
 impl Migrations {
-    /// Latest schema version in `root.sqlite3` (`36`).
-    pub const LATEST: i64 = 36;
+    /// Latest schema version in `root.sqlite3` (`37`).
+    pub const LATEST: i64 = 37;
 
     /// Total number of migration steps (`35`, because step 15 was skipped).
     pub const STEP_COUNT: usize = STEPS.len();

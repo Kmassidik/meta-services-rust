@@ -44,6 +44,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/security/overview", get(get_overview))
         .route("/api/security/events", get(get_events))
         .route("/api/security/ban-status", get(get_ban_status))
+        .route("/api/security/audit", get(get_audit))
 }
 
 fn parse_range(raw: Option<&str>) -> Result<SecurityRange, ApiFailure> {
@@ -137,4 +138,30 @@ async fn get_ban_status(
         "reachable": answer.is_some(),
     });
     json_response(&body, StatusCode::OK)
+}
+
+#[derive(Debug, Deserialize)]
+struct AuditQuery {
+    machine: Option<String>,
+}
+
+/// The latest finished scan for every machine (or one machine): findings per check.
+async fn get_audit(
+    State(state): State<AppState>,
+    Extension(ip): Extension<RemoteIp>,
+    headers: HeaderMap,
+    Query(query): Query<AuditQuery>,
+) -> Result<Response, ApiFailure> {
+    let _ = operator_read(&state, &headers)?;
+    limit(&state, "security-audit", &ip.0, SECURITY_READS_PER_MIN, WINDOW_SECS)?;
+    let scans = state
+        .security_audit
+        .store()
+        .latest_per_machine()
+        .map_err(|_| ApiFailure::internal())?;
+    let scans = match query.machine.as_deref() {
+        Some(name) => scans.into_iter().filter(|s| s.machine == name).collect::<Vec<_>>(),
+        None => scans,
+    };
+    json_response(&scans, StatusCode::OK)
 }

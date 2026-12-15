@@ -14,7 +14,7 @@ export interface SecurityView {
   tab: SecurityTab
 }
 
-export const SECURITY_TABS = ['attacks', 'machines', 'log'] as const
+export const SECURITY_TABS = ['attacks', 'machines', 'log', 'audit'] as const
 export type SecurityTab = (typeof SECURITY_TABS)[number]
 const DEFAULT_TAB: SecurityTab = 'attacks'
 const TAB_ID = /^[a-z]{3,10}$/

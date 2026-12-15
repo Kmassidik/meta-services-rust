@@ -24,6 +24,7 @@ pub mod origin_routes;
 pub mod remote;
 pub mod sandboxes;
 pub mod security;
+pub mod security_audit;
 pub mod server;
 pub mod setup_gate;
 pub mod ssh_key_service;
