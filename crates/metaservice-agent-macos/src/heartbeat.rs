@@ -46,7 +46,8 @@ pub fn heartbeat_body(agent_port: u16) -> serde_json::Value {
     let stats = collect_stats();
     let cpu_cores = (read_cpu_cores() as i64).max(1);
     let ram_total_mb = ((read_total_ram_bytes() / (1024 * 1024)) as i64).max(1);
-    let free_ram_mb = (stats.memory.free_bytes / (1024 * 1024)) as i64;
+    let available_ram_bytes = stats.memory.total_bytes.saturating_sub(stats.memory.used_bytes);
+    let free_ram_mb = (available_ram_bytes / (1024 * 1024)) as i64;
     let (disk_total_gb, free_disk_gb) = read_root_disk_gb();
     json!({
         "facts": {

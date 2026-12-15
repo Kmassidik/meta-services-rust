@@ -183,6 +183,7 @@ fn linux_shaped_stats() -> serde_json::Value {
             "primary_sent_bytes_per_second": null,
         },
         "process_count": null,
+        "processes": [],
     })
 }
 
