@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The unrestricted parent key in remote_keys - authorized on every machine.
+const PARENT_KEY_NAME: &str = "parent";
+
 pub const AGENT_BUILD_PREFIX: &str = "metaservice-agent-";
 const SEND_TIMEOUT: Duration = Duration::from_secs(300);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -121,22 +124,21 @@ impl HelperUpdater for SshHelperUpdater {
         offer: &'a HelperUpdateOffer,
     ) -> BoxFuture<'a, Result<(HelperUpdateResult, String), HelperUpdateFailure>> {
         Box::pin(async move {
-            let key_name = record
-                .key_name
-                .as_deref()
-                .ok_or(HelperUpdateFailure::LoginNeeded)?;
-            let key = self
+            let target = RemoteTarget::new(&record.host, Some(record.ssh_port), &record.ssh_user)
+                .map_err(|_| HelperUpdateFailure::LoginNeeded)?;
+            // The machine key may be tunnel-restricted (command="exit 1"), which
+            // blocks file transfers. The unrestricted parent key is already in
+            // every machine's authorized_keys - prefer it for updates.
+            let parent_key = self
                 .ssh
                 .keys
-                .get(key_name)
+                .get(PARENT_KEY_NAME)
                 .ok()
                 .flatten()
                 .ok_or(HelperUpdateFailure::LoginNeeded)?;
-            let target = RemoteTarget::new(&record.host, Some(record.ssh_port), &record.ssh_user)
-                .map_err(|_| HelperUpdateFailure::LoginNeeded)?;
             let credentials = self
                 .ssh
-                .key_credentials(&key)
+                .key_credentials(&parent_key)
                 .await
                 .map_err(|_| HelperUpdateFailure::LoginNeeded)?;
 
