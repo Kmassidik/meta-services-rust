@@ -163,5 +163,14 @@ async fn get_audit(
         Some(name) => scans.into_iter().filter(|s| s.machine == name).collect::<Vec<_>>(),
         None => scans,
     };
-    json_response(&scans, StatusCode::OK)
+    // The guardian schedule: the next scan is interval hours after the last one finished.
+    let interval_hours = state.security_audit.interval_hours();
+    let last_finished = scans.iter().map(|s| s.finished_at).max();
+    let next_run_at = last_finished.map(|t| t + interval_hours * 3600);
+    let reply = serde_json::json!({
+        "interval_hours": interval_hours,
+        "next_run_at": next_run_at,
+        "scans": scans,
+    });
+    json_response(&reply, StatusCode::OK)
 }

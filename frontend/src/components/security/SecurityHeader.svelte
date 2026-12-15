@@ -28,7 +28,6 @@
 </div>
 <p class="what">
   Who is trying to log in to your machines, what was blocked, and whether the basic settings are safe. Read only.
-  {#if !view.preview}<a href={securityHref({ ...view, preview: true })} data-testid="preview-link">Preview with sample data</a>{/if}
 </p>
 
 <style>
@@ -36,6 +35,5 @@
   .ranges button { padding: 8px 11px; white-space: nowrap; }
   .sp { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
   .what { margin: 0; padding: 12px 28px 0; font-size: 13px; color: var(--m60); display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: baseline; }
-  .what a { font-family: var(--mono); font-size: 11px; color: var(--m50); text-decoration: underline; }
   @media (max-width: 820px) { .what { padding: 12px 16px 0; } }
 </style>

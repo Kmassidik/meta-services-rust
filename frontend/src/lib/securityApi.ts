@@ -51,10 +51,12 @@ export interface MachineAudit { machine: string; run_id: number; finished_at: nu
 
 export const auditPath = (machine?: string): string => (machine ? `${AUDIT_PATH}?${new URLSearchParams({ machine })}` : AUDIT_PATH)
 
-export const getSecurityAudit = async (): Promise<MachineAudit[] | null> => {
+export interface AuditReply { interval_hours: number; next_run_at: number | null; scans: MachineAudit[] }
+
+export const getSecurityAudit = async (): Promise<AuditReply | null> => {
   try {
-    const answer = await getUnchecked(auditPath())
-    return (answer as { scans: MachineAudit[] }).scans ?? []
+    const answer = (await getUnchecked(auditPath())) as AuditReply | null
+    return answer ? { interval_hours: answer.interval_hours ?? 4, next_run_at: answer.next_run_at ?? null, scans: answer.scans ?? [] } : null
   } catch {
     return null
   }

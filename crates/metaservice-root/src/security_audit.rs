@@ -58,6 +58,10 @@ impl SecurityAuditService {
         Self { ssh, remote_machines, store, clock, interval_hours: interval_hours.clamp(1, 24) }
     }
 
+    pub fn interval_hours(&self) -> i64 {
+        self.interval_hours
+    }
+
     pub fn store(&self) -> &SecurityScanStore {
         &self.store
     }

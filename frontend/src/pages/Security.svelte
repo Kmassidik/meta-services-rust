@@ -8,7 +8,6 @@
   import DailyChart from '../components/security/DailyChart.svelte'
   import EventLog from '../components/security/EventLog.svelte'
   import MachinesTable from '../components/security/MachinesTable.svelte'
-  import PreviewBanner from '../components/security/PreviewBanner.svelte'
   import SecurityHeader from '../components/security/SecurityHeader.svelte'
   import TopList from '../components/security/TopList.svelte'
   import MetricCard from '../components/monitor/MetricCard.svelte'
@@ -33,11 +32,9 @@
   const time = $derived(makeTimeFormat(timeMode, localZone, now))
   const data = new SecurityPageData()
   const view = $derived(parseSecurityView(route))
-  // Single values, so a change of machine or type in the address does not reload what did not change (the overview follows only the range and the preview switch).
-  const preview = $derived(view.preview)
-  const range = $derived(view.range)
-  /** The sample's own machines in preview, the panel's machines otherwise. */
-  const infos = $derived(view.preview ? (data.sampleMachines ?? []) : infoOf(machines))
+  // Single values, so a change of machine or type in the address does not reload what did not change (the overview follows only the range).
+    const range = $derived(view.range)
+  const infos = $derived(infoOf(machines))
   const rows = $derived(machineRows(infos, data.overviewPhase === 'ready' ? data.overview : null))
   const watched = $derived(rows.filter((row) => row.watched).map(({ id, name, state, os }) => ({ id, name, state, os })))
   const short = $derived(isShortRange(range))
@@ -57,12 +54,12 @@
   const query = $derived({ range, machine: view.machine, type: view.type, q: searched, page: pager.wanted, page_size: pager.size })
 
   $effect(() => {
-    const asked = { preview, range }
+    const asked = { preview: false, range }
     untrack(() => void data.loadOverview(asked.preview, asked.range))
   })
 
   $effect(() => {
-    const asked = { preview, query }
+    const asked = { preview: false, query }
     untrack(() => void data.loadEvents(asked.preview, asked.query))
   })
 
@@ -81,7 +78,6 @@
   })
 </script>
 
-{#if view.preview}<PreviewBanner {view} />{/if}
 <SecurityHeader {view} bind:timeMode />
 <div class="tabs" role="tablist" aria-label="Security sections">
   {#each SECURITY_TABS as t (t)}
