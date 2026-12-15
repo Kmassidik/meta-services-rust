@@ -28,10 +28,12 @@
 
 <style>
   /* The card puts the button in its own reserved row, so the margin comes from there. */
-  .cu { margin-top: 0; }
-  .cu-note, .cu-out { margin: 8px 0 0; font-size: 12.5px; overflow-wrap: anywhere; }
+  .cu { margin-top: 0; flex-shrink: 0; }
+  .cu :global(.btn) { white-space: nowrap; }
+  .cu-note, .cu-out { margin: 8px 0 0; font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
   .cu-note { color: var(--warn); }
-  .cu-out.ok { color: var(--ok-note-text); }
-  .cu-out.warn { color: var(--warn-note-title); }
-  .cu-out.bad { color: var(--danger-note-text); }
+  .cu-out { padding: 8px 10px; border: 1px solid; border-left-width: 3px; border-radius: 6px; }
+  .cu-out.ok { border-color: var(--ok-note-line); border-left-color: var(--ok); background: var(--ok-note-bg); color: var(--ok-note-text); }
+  .cu-out.warn { border-color: var(--warn-note-line); border-left-color: var(--warn-line); background: var(--warn-note-bg); color: var(--warn-note-title); }
+  .cu-out.bad { border-color: var(--danger-note-line); border-left-color: var(--danger-note-bar); background: var(--danger-note-bg); color: var(--danger-note-text); }
 </style>

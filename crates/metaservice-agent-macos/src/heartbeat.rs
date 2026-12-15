@@ -4,7 +4,23 @@
 
 use crate::darwin_stats::{read_cpu_brand, read_cpu_cores, read_total_ram_bytes};
 use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
 use std::time::Duration;
+
+static SELF_BUILD: OnceLock<Option<String>> = OnceLock::new();
+
+/// SHA-256 hex digest of the running helper binary (cached for the process lifetime).
+pub fn self_build_sha256() -> Option<&'static str> {
+    SELF_BUILD
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            let bytes = std::fs::read(exe).ok()?;
+            let digest = Sha256::digest(&bytes);
+            Some(digest.iter().map(|b| format!("{b:02x}")).collect())
+        })
+        .as_deref()
+}
 
 /// Seconds between heartbeats (the panel flags a machine offline after ~45 s
 /// of silence, so the cadence must stay well under that).
@@ -39,6 +55,8 @@ pub fn heartbeat_body(agent_port: u16) -> serde_json::Value {
         },
         "workloads": [],
         "agent_port": agent_port,
+        "agent_version": env!("CARGO_PKG_VERSION"),
+        "agent_build": self_build_sha256(),
     })
 }
 
