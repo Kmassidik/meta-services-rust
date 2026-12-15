@@ -40,7 +40,7 @@
   .cu { margin-top: 0; flex-shrink: 0; }
   .cu :global(.btn) { white-space: nowrap; }
   .cu-note { margin: 0; font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; color: var(--warn); }
-  .cu-out { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid; border-left-width: 3px; border-radius: 6px; font-size: 12.5px; line-height: 1.45; }
+  .cu-out { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid; border-left-width: 3px; font-size: 12.5px; line-height: 1.45; }
   .cu-out-text { margin: 0; overflow-wrap: anywhere; }
   .cu-close { background: none; border: 0; color: inherit; cursor: pointer; font-size: 16px; line-height: 1; padding: 0 2px; opacity: 0.7; flex-shrink: 0; }
   .cu-close:hover { opacity: 1; }
