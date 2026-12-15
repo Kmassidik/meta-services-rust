@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getSecurityAudit, type AuditReply } from '../../lib/securityApi.ts'
+  import { getSecurityAudit, type AuditReply, type MachineAudit } from '../../lib/securityApi.ts'
   import { browserZone, makeTimeFormat } from '../../lib/securityTime.ts'
   import type { TimeMode } from '../../lib/securityTime.ts'
 
@@ -22,51 +22,98 @@
     return () => { cancelled = true }
   })
 
-  const STATUS_CLASS: Record<string, string> = { ok: 'ok', warn: 'warn', fail: 'fail', error: 'error' }
+  const LABELS: Record<string, string> = {
+    disk: 'Disk usage',
+    sshd_password: 'SSH password auth',
+    sshd_root: 'SSH root login',
+    listeners: 'Listening ports',
+    updates: 'Pending updates',
+    pf_blocklist: 'Firewall ban list',
+    reachable: 'Reachable',
+  }
+  const labelOf = (check: string) => LABELS[check] ?? check
+  const worst = (f: MachineAudit) => (f.findings.some((x) => x.status === 'fail' || x.status === 'error') ? 'fail' : f.findings.some((x) => x.status === 'warn') ? 'warn' : 'ok')
+  const counts = (f: MachineAudit) => ({
+    ok: f.findings.filter((x) => x.status === 'ok').length,
+    warn: f.findings.filter((x) => x.status === 'warn').length,
+    bad: f.findings.filter((x) => x.status === 'fail' || x.status === 'error').length,
+  })
   const finished = (stamp: number) => time.show(new Date(stamp * 1000).toISOString())
 </script>
 
-<section class="tile" data-testid="security-audit">
-  <h2>Audit scan</h2>
-  <p class="hint">A full security audit of every machine, run on a fixed schedule over the parent's SSH channel. Read-only checks: disk, SSH auth settings, listening ports, pending updates, ban list.</p>
-  {#if phase === 'ready' && reply?.next_run_at}
-    <p class="next" role="status">Guardian scheduler: next audit {finished(reply.next_run_at)} — every {reply.interval_hours} hours, read-only.</p>
-  {/if}
-  {#if phase === 'loading'}
-    <p class="muted" role="status">Loading audit results…</p>
-  {:else if phase === 'error'}
-    <p class="banner" role="alert">The audit results could not be loaded.</p>
-  {:else if !reply || reply.scans.length === 0}
+{#if phase === 'loading'}
+  <section class="card" data-testid="security-audit"><p class="muted" role="status">Loading audit results…</p></section>
+{:else if phase === 'error'}
+  <section class="card" data-testid="security-audit"><p class="muted" role="alert">The audit results could not be loaded.</p></section>
+{:else if !reply || reply.scans.length === 0}
+  <section class="card" data-testid="security-audit">
+    <h3>Guardian</h3>
     <p class="muted" role="status">
-      The guardian is on watch: every machine is audited every {reply?.interval_hours ?? intervalHours} hours, read-only.
+      Every machine is audited every {reply?.interval_hours ?? intervalHours} hours, read-only.
       The first scan is running now — findings appear here when it finishes.
     </p>
-  {:else}
+  </section>
+{:else}
+  <section class="card guardian" data-testid="security-audit-schedule">
+    <div class="guard">
+      <span class="dot ok" aria-hidden="true"></span>
+      <span><strong>Guardian scheduler</strong> — every machine is audited every {reply.interval_hours} hours, read-only.</span>
+    </div>
+    <div class="guard sub">Next audit: {finished(reply.next_run_at ?? 0)}</div>
+  </section>
+  <div class="grid">
     {#each reply.scans as audit (audit.machine)}
-      <div class="machine" data-testid="audit-machine">
-        <h3>{audit.machine} <span class="when">scanned {finished(audit.finished_at)}</span></h3>
+      {@const state = worst(audit)}
+      {@const c = counts(audit)}
+      <section class="card machine {state}" data-testid="audit-machine">
+        <div class="top">
+          <h3>{audit.machine}</h3>
+          <span class="badge {state}">{state === 'ok' ? 'all clear' : state === 'warn' ? 'warnings' : 'needs fixing'}</span>
+        </div>
+        <div class="counts">
+          <span class="chip ok">{c.ok} pass</span>
+          {#if c.warn}<span class="chip warn">{c.warn} warn</span>{/if}
+          {#if c.bad}<span class="chip bad">{c.bad} fix</span>{/if}
+        </div>
         <ul>
           {#each audit.findings as f (f.check)}
-            <li class={STATUS_CLASS[f.status] ?? 'ok'}><span class="check">{f.check}</span> {f.detail}</li>
+            <li class={f.status}>
+              <span class="check">{labelOf(f.check)}</span>
+              <span class="detail">{f.detail}</span>
+            </li>
           {/each}
         </ul>
-      </div>
+        <p class="when">scanned {finished(audit.finished_at)}</p>
+      </section>
     {/each}
-  {/if}
-</section>
+  </div>
+{/if}
 
 <style>
-  .hint { margin: 0 0 10px; font-size: 13px; color: var(--m60); }
-  .next { margin: 0 0 10px; font-size: 13px; color: var(--ok); }
+  .card { padding: 16px; min-width: 0; }
   .muted { margin: 0; font-size: 13px; color: var(--m60); }
-  .machine { margin: 0 0 16px; }
-  .machine h3 { margin: 0 0 6px; font-size: 14px; }
-  .when { font-weight: 400; font-size: 12px; color: var(--m50); }
+  .guard { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+  .guard.sub { color: var(--m60); margin-top: 4px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); flex: none; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; margin-top: 16px; }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .machine h3 { margin: 0; font-size: 14px; }
+  .badge { font-family: var(--mono); font-size: 11px; padding: 2px 8px; border-radius: 10px; }
+  .badge.ok { background: var(--ok-bg); color: var(--ok); }
+  .badge.warn { background: var(--warn-bg); color: var(--warn); }
+  .badge.fail { background: var(--warn-bg); color: var(--warn); font-weight: 700; }
+  .counts { display: flex; gap: 6px; margin: 8px 0; }
+  .chip { font-family: var(--mono); font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--surface-2, var(--surface)); color: var(--m60); }
+  .chip.ok { color: var(--ok); }
+  .chip.warn { color: var(--warn); }
+  .chip.bad { color: var(--text); font-weight: 700; }
   ul { list-style: none; margin: 0; padding: 0; }
-  li { padding: 4px 0; font-size: 13px; border-bottom: 1px solid var(--line); }
+  li { display: flex; align-items: baseline; gap: 10px; padding: 5px 0; font-size: 13px; border-bottom: 1px solid var(--line); }
   li:last-child { border-bottom: 0; }
-  .check { display: inline-block; min-width: 130px; font-family: var(--mono); }
-  li.ok .check { color: var(--ok, #2e7d32); }
-  li.warn .check { color: var(--warn, #b26a00); }
+  .check { flex: none; min-width: 140px; font-family: var(--mono); font-size: 12px; }
+  li.ok .check { color: var(--ok); }
+  li.warn .check { color: var(--warn); }
   li.fail .check, li.error .check { color: var(--text); font-weight: 700; }
+  .detail { color: var(--m60); min-width: 0; }
+  .when { margin: 8px 0 0; font-size: 11px; color: var(--m50); font-family: var(--mono); }
 </style>
