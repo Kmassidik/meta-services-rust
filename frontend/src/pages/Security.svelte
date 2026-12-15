@@ -96,7 +96,9 @@
 <div class="body">
   {#if data.overviewPhase === 'loading'}
     <p class="muted" role="status">Loading security data…</p>
-  {:else if data.overviewPhase !== 'error'}
+  {:else if data.overviewPhase === 'error' || data.overviewPhase === 'missing'}
+    <p class="banner" role="alert">{data.overviewPhase === 'missing' ? NOT_COLLECTED_BANNER : data.overviewError}</p>
+  {:else if tab === 'machines'}
     <MetricCard label="Machines" hint="Every machine the panel knows. A machine marked Not watched has sent no security data yet, so nothing is known about it. A dash is a number nobody counted, not zero.">
       {#if rows.length === 0}
         <p class="none">No machines yet. Add a machine and it will be listed here.</p>
@@ -104,8 +106,11 @@
         <MachinesTable {rows} {now} {time} {onChanged} />
       {/if}
     </MetricCard>
-  {/if}
-  {#if collecting && tab === 'attacks'}
+  {:else if tab === 'log'}
+    <EventLog {data} {infos} {view} {pager} {time} bind:text={typed} />
+  {:else if tab === 'audit'}
+    <AuditScan {now} {timeMode} />
+  {:else if collecting}
     {#if summary}<p class="summary" data-testid="range-summary">{summary}</p>{/if}
     <div class="pair">
       <Recommendations machines={data.overview?.machines ?? []} topAddresses={data.overview?.top_addresses ?? []} />
@@ -117,22 +122,17 @@
       <TopList label="Addresses attacking most" hint="The addresses with the most failed logins in this time range. A Mac does not log addresses, so it is not counted here." rows={data.overview?.top_addresses ?? []} testId="top-addresses" {phrase} />
     </div>
   {/if}
-  {#if data.overviewPhase !== 'loading' && tab === 'log'}
-    <EventLog {data} {infos} {view} {pager} {time} bind:text={typed} />
-  {/if}
-  {#if tab === 'audit'}
-    <AuditScan {now} {timeMode} />
-  {/if}
-
 </div>
 
 <style>
   .summary { margin: 0; font-size: 13px; color: var(--m60); }
   .none { margin: 0; font-size: 13px; color: var(--m60); }
   .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; }
-  .tabs { display: flex; gap: 4px; margin: 0 0 14px; border-bottom: 1px solid var(--line); }
+  .tabs { display: flex; gap: 4px; margin: 0 0 14px; border-bottom: 1px solid var(--line); padding: 0 28px; }
   .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 14px; font-family: var(--mono); font-size: 12px; color: var(--m50); margin-bottom: -1px; }
   .tabs button.on { color: var(--text); border-bottom-color: var(--accent-mark); font-weight: 700; }
-  .body { min-width: 0; }
+  .body { min-width: 0; padding: 0 28px; }
+  @media (max-width: 820px) { .body { padding: 0 16px; } }
   :global(.body > section.tile) { min-width: 0; }
+  @media (max-width: 820px) { .tabs { padding: 0 16px; } }
 </style>
