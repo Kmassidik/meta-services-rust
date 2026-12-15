@@ -123,7 +123,9 @@ fn run_autostart(action: AutostartAction, box_dir: Option<PathBuf>) -> Result<()
         .map(PathBuf::from)
         .map_err(|_| "HOME is not set".to_string())?;
     let plist_path = AutostartPlist::default_plist_path(&home);
-    let state_dir = box_dir.unwrap_or_else(|| home.join(".metaservice-agent"));
+    let state_dir = box_dir
+        .map(|b| b.join("state"))
+        .unwrap_or_else(|| home.join(".metaservice-agent"));
     let bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("metaservice-agent-macos"));
 
     match action {
