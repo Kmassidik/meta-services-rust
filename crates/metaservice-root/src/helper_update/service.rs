@@ -146,7 +146,23 @@ impl HelperUpdateService {
             let code = answer.result.clone();
             return Ok((answer, code));
         }
-        self.perform_ssh(machine).await
+        // Helper key pairs are tunnel-restricted (command="exit 1"), so SSH can
+        // carry commands but not the update session. Prefer the running helper's
+        // own self-update through its tunnel; fall back to SSH only when the
+        // helper does not answer (stopped, unreachable, old build without
+        // /v1/update).
+        match self.push_through_helper(machine).await {
+            Ok(answer) => {
+                let code = answer.result.clone();
+                Ok((answer, code))
+            }
+            Err(HelperUpdateFailure::Api(_)) => {
+                // Distinguish "helper said no" (real failure) from "helper not
+                // reachable" (fall through to SSH).
+                self.perform_ssh(machine).await
+            }
+            Err(other) => Err(other),
+        }
     }
 
     fn resolve_offer(&self, machine: &MachineSummary) -> Result<HelperUpdateOffer, HelperUpdateFailure> {
