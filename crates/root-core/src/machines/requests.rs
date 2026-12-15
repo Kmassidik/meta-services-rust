@@ -245,7 +245,7 @@ impl FactsReport {
         "agent_build",
         "sandbox",
     ];
-    const CAP_KEYS: [&'static str; 12] = [
+    const CAP_KEYS: [&'static str; 17] = [
         "vm",
         "container",
         "gpu_in_vm",
@@ -258,6 +258,11 @@ impl FactsReport {
         "cpu_limit",
         "sandbox",
         "security",
+        "gpuInVm",
+        "gpuInContainer",
+        "gpuMemoryLimit",
+        "cpuTopology",
+        "cpuLimit",
     ];
 
     pub(crate) fn parse(object: &StrictObject) -> Result<Self, InputError> {
@@ -309,24 +314,34 @@ impl FactsReport {
 }
 
 fn parse_capabilities(caps: &StrictObject) -> Result<Capabilities, InputError> {
+    // Helpers in the field spell some keys camelCase (`gpuInVm`); accept both.
+    let bool_any = |snake: &str, camel: &str| -> Result<bool, InputError> {
+        if caps.has(snake) {
+            caps.bool(snake)
+        } else if caps.has(camel) {
+            caps.bool(camel)
+        } else {
+            Ok(false)
+        }
+    };
     Ok(Capabilities {
         vm: caps.bool("vm")?,
         container: caps.bool("container")?,
-        gpu_in_vm: caps.bool("gpu_in_vm")?,
-        gpu_in_container: caps.bool("gpu_in_container")?,
-        gpu_memory_limit: opt_bool(caps, "gpu_memory_limit")?,
+        gpu_in_vm: bool_any("gpu_in_vm", "gpuInVm")?,
+        gpu_in_container: bool_any("gpu_in_container", "gpuInContainer")?,
+        gpu_memory_limit: bool_any("gpu_memory_limit", "gpuMemoryLimit")?,
         cpu_models: if caps.has("cpu_models") {
             CpuSettings::offered_models(caps)?
         } else {
             CpuSettings::default_models()
         },
-        cpu_topology: opt_bool(caps, "cpu_topology")?,
+        cpu_topology: bool_any("cpu_topology", "cpuTopology")?,
         cpu_flags: if caps.has("cpu_flags") {
             CpuSettings::offered_flags(caps)?
         } else {
             Vec::new()
         },
-        cpu_limit: opt_bool(caps, "cpu_limit")?,
+        cpu_limit: bool_any("cpu_limit", "cpuLimit")?,
         terminal: opt_bool(caps, "terminal")?,
         sandbox: opt_bool(caps, "sandbox")?,
         security: opt_bool(caps, "security")?,
