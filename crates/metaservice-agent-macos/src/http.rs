@@ -157,6 +157,8 @@ fn linux_shaped_stats() -> serde_json::Value {
     let (load_one, load_five, load_fifteen) = load_avg_via_sysctl();
     let cpu_brand = read_cpu_brand();
     let (process_count, processes) = top_processes_via_ps();
+    let (gpu_util, gpu_mem_used) = gpu_stats_via_ioreg();
+    let disk_io = disk_io_via_ioreg();
     let mut body = serde_json::json!({
         "taken_at": taken_at,
         "measuring": false,
@@ -188,8 +190,8 @@ fn linux_shaped_stats() -> serde_json::Value {
         },
         "gpus": [{
             "name": cpu_brand,
-            "utilization_percent": null,
-            "memory_used_bytes": null,
+            "utilization_percent": gpu_util,
+            "memory_used_bytes": gpu_mem_used,
             "memory_total_bytes": memory.total_bytes,
             "temperature_celsius": null,
             "vendor": "Apple",
@@ -197,6 +199,12 @@ fn linux_shaped_stats() -> serde_json::Value {
         "process_count": process_count,
         "processes": processes,
     });
+    if let Some((read_bps, write_bps)) = disk_io {
+        body["disk_io"] = serde_json::json!({
+            "read_bytes_per_second": read_bps,
+            "write_bytes_per_second": write_bps,
+        });
+    }
     if let Some(wall) = &stats.wall_power {
         body["input_voltage"] = serde_json::json!(wall.volts);
         body["input_current"] = serde_json::json!(wall.amps);
@@ -226,6 +234,64 @@ fn load_avg_via_sysctl() -> (Option<f64>, Option<f64>, Option<f64>) {
         .filter_map(|t| t.parse::<f64>().ok())
         .collect();
     (nums.first().copied(), nums.get(1).copied(), nums.get(2).copied())
+}
+
+/// Reads Apple Silicon GPU `(utilization_percent, in_use_memory_bytes)` via `ioreg -c IOAccelerator`.
+fn gpu_stats_via_ioreg() -> (Option<f64>, Option<u64>) {
+    let Ok(out) = std::process::Command::new("/usr/sbin/ioreg")
+        .args(["-r", "-d", "1", "-c", "IOAccelerator"])
+        .output()
+    else {
+        return (None, None);
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let util = extract_ioreg_u64(&text, "\"Device Utilization %\"=").map(|v| v as f64);
+    let mem = extract_ioreg_u64(&text, "\"In use system memory\"=");
+    (util, mem)
+}
+
+/// Reads disk `(read_bytes_per_second, write_bytes_per_second)` via `ioreg -c IOBlockStorageDriver`.
+fn disk_io_via_ioreg() -> Option<(f64, f64)> {
+    static PREV_DISK: std::sync::Mutex<Option<(Instant, u64, u64)>> = std::sync::Mutex::new(None);
+    let out = std::process::Command::new("/usr/sbin/ioreg")
+        .args(["-c", "IOBlockStorageDriver", "-r", "-d", "1"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut read_total: u64 = 0;
+    let mut write_total: u64 = 0;
+    for line in text.lines() {
+        if let Some(v) = extract_ioreg_u64(line, "\"Bytes (Read)\"=") {
+            read_total = read_total.saturating_add(v);
+        }
+        if let Some(v) = extract_ioreg_u64(line, "\"Bytes (Write)\"=") {
+            write_total = write_total.saturating_add(v);
+        }
+    }
+    let now = Instant::now();
+    let mut guard = PREV_DISK.lock().unwrap_or_else(|e| e.into_inner());
+    let speeds = if let Some((prev_at, prev_r, prev_w)) = *guard {
+        let dt = now.duration_since(prev_at).as_secs_f64();
+        if dt >= 0.2 {
+            Some((
+                read_total.saturating_sub(prev_r) as f64 / dt,
+                write_total.saturating_sub(prev_w) as f64 / dt,
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    *guard = Some((now, read_total, write_total));
+    speeds
+}
+
+fn extract_ioreg_u64(text: &str, needle: &str) -> Option<u64> {
+    let idx = text.find(needle)?;
+    let rest = &text[idx + needle.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u64>().ok()
 }
 
 /// Computes `(rx_bytes_per_sec, tx_bytes_per_sec)` from the previous sample.
