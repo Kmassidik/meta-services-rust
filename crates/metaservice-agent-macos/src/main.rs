@@ -60,8 +60,8 @@ async fn run_server(cfg: RunConfig) -> Result<(), String> {
     let state_files = StateFiles::new(cfg.state_dir.clone());
     state_files.ensure_layout()?;
     state_files.write_pid()?;
-    let token = state_files.read_or_create_token(&state_files.agent_token_path())?;
-    let _cmd_token = state_files.read_or_create_token(&state_files.command_token_path())?;
+    let agent_token = state_files.read_or_create_token(&state_files.agent_token_path())?;
+    let cmd_token = state_files.read_or_create_token(&state_files.command_token_path())?;
 
     // Heartbeat push: tell the parent we are alive every 15 s (the panel's
     // online/offline marker keys off this). The parent URL comes from the
@@ -72,19 +72,16 @@ async fn run_server(cfg: RunConfig) -> Result<(), String> {
         .unwrap_or_default();
     if !parent_url.is_empty() {
         let client = reqwest::Client::new();
-        let beat_token = state_files
-            .read_or_create_token(&state_files.agent_token_path())
-            .unwrap_or_else(|e| panic!("agent token: {e}"));
         let agent_port: u16 = cfg
             .listen
             .rsplit(':')
             .next()
             .and_then(|p| p.parse().ok())
-            .unwrap_or(9101);
+            .unwrap_or(AGENT_PORT);
         tokio::spawn(metaservice_agent_macos::heartbeat::spawn_loop(
             client,
             parent_url,
-            beat_token,
+            agent_token,
             agent_port,
         ));
     }
@@ -95,7 +92,7 @@ async fn run_server(cfg: RunConfig) -> Result<(), String> {
         Arc::new(AppleContainerEngine::new(cfg.container_bin))
     };
 
-    let state = AppState::new(engine, state_files, token, cfg.ssh_log_path);
+    let state = AppState::new(engine, state_files, cmd_token, cfg.ssh_log_path);
     let router = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(&cfg.listen)

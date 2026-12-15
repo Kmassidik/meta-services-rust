@@ -91,8 +91,9 @@ grep -q '"made_by":"metaservice"' manifest.json 2>/dev/null || say not_ours
 [ -f bin/metaservice-agent ] || say no_box
 {owner_lines}
 [ -n "$(sum bin/metaservice-agent)" ] || say no_checker
-rm -f bin/metaservice-agent.new
-cat > bin/metaservice-agent.new || {{ rm -f bin/metaservice-agent.new; say receive_failed; }}
+if [ ! -s bin/metaservice-agent.new ]; then
+  cat > bin/metaservice-agent.new || {{ rm -f bin/metaservice-agent.new; say receive_failed; }}
+fi
 [ "$(sum bin/metaservice-agent.new)" = "$want" ] || {{ rm -f bin/metaservice-agent.new; say checksum; }}
 chmod 700 bin/metaservice-agent.new
 short=$(sum bin/metaservice-agent | cut -c1-8); [ -n "$short" ] || short=old

@@ -62,6 +62,7 @@ impl AppState {
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
+        .route("/health", get(handle_health))
         .route("/v1/health", get(handle_health))
         .route("/v1/facts", get(handle_facts))
         .route("/v1/stats", get(handle_stats))
@@ -136,7 +137,111 @@ async fn handle_stats(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
     if let Err(r) = require_auth(&state, &headers) {
         return r;
     }
-    Json(collect_stats()).into_response()
+    Json(linux_shaped_stats()).into_response()
+}
+
+/// Builds stats in the Linux helper's shape (taken_at/measuring/uptime/cpu/memory/
+/// disks/network/processes) so the parent's parser accepts it. Values come from
+/// `collect_stats` plus `df` and `sysctl`.
+fn linux_shaped_stats() -> serde_json::Value {
+    let stats = collect_stats();
+    let taken_at = chrono::Utc::now().to_rfc3339();
+    let uptime_seconds = uptime_u64();
+    let disks = disks_via_df();
+    let (received_total, sent_total) = stats
+        .network
+        .iter()
+        .fold((0u64, 0u64), |(rx, tx), i| (rx + i.rx_bytes, tx + i.tx_bytes));
+    let memory = &stats.memory;
+    serde_json::json!({
+        "taken_at": taken_at,
+        "measuring": false,
+        "uptime_seconds": uptime_seconds,
+        "cpu": {
+            "core_count": read_cpu_cores(),
+            "total_percent": stats.cpu_percent,
+            "cores_percent": null,
+            "load": {"one": null, "five": null, "fifteen": null},
+            "breakdown": null,
+        },
+        "memory": {
+            "total_bytes": memory.total_bytes,
+            "used_bytes": memory.used_bytes,
+            "cached_bytes": memory.cached_bytes,
+            "free_bytes": memory.free_bytes,
+            "swap_total_bytes": 0,
+            "swap_used_bytes": 0,
+        },
+        "disks": disks,
+        "network": {
+            "received_total_bytes": received_total,
+            "sent_total_bytes": sent_total,
+            "received_bytes_per_second": null,
+            "sent_bytes_per_second": null,
+            "primary_interface": null,
+            "primary_received_bytes_per_second": null,
+            "primary_sent_bytes_per_second": null,
+        },
+        "process_count": null,
+    })
+}
+
+/// Reads uptime seconds via sysctl `kern.boottime`.
+fn uptime_u64() -> u64 {
+    let output = std::process::Command::new("sysctl")
+        .arg("-n")
+        .arg("kern.boottime")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    // Output: "{ sec = 1700000000, usec = 0 } ..."
+    let secs: i64 = output
+        .split("sec = ")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .and_then(|num| num.trim().parse().ok())
+        .unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    (now - secs).max(0) as u64
+}
+
+/// Reads mounted disks via `df -k` (skip the header, take real filesystems).
+fn disks_via_df() -> serde_json::Value {
+    let output = std::process::Command::new("df")
+        .arg("-k")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    let mut disks = Vec::new();
+    for line in output.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        // macOS df -k: Filesystem 512-blocks Used Avail Capacity iused ifree %iused Mounted
+        // With -k the blocks are already 1K. Expect: fs total used avail cap mount (>= 6 cols).
+        if cols.len() < 6 {
+            continue;
+        }
+        let Some(mount_str) = cols.last() else { continue };
+        let mount = mount_str.to_string();
+        if !mount.starts_with('/') {
+            continue;
+        }
+        let total: u64 = cols[1].parse().unwrap_or(0);
+        let used: u64 = cols[2].parse().unwrap_or(0);
+        let free: u64 = cols[3].parse().unwrap_or(0);
+        if total == 0 {
+            continue;
+        }
+        let name = cols[0].to_string();
+        let fs = "unknown".to_string();
+        disks.push(serde_json::json!({
+            "mount": mount, "name": name, "fs": fs,
+            "total_bytes": total * 1024, "used_bytes": used * 1024, "free_bytes": free * 1024,
+        }));
+    }
+    serde_json::Value::Array(disks)
 }
 
 /// Installed-package inventory for the parent's CVE matcher. Read-only.

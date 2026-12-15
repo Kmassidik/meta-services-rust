@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-pub const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:8788";
+pub const DEFAULT_LISTEN_ADDR: &str = "127.0.0.1:9101";
 pub const DEFAULT_STATE_DIR: &str = ".metaservice-agent";
 pub const DEFAULT_ENGINE: &str = "apple-container";
 pub const SIMULATED_ENGINE: &str = "simulated";
@@ -78,19 +78,32 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, String> {
 
 fn parse_run_args(args: &[String]) -> Result<RunConfig, String> {
     let mut cfg = RunConfig::default();
+    let mut explicit_listen: Option<String> = None;
+    let mut bind_host: Option<String> = None;
+    let mut bind_port: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
         let next = args.get(i + 1).ok_or_else(|| format!("missing value for {flag}"))?;
         match flag {
-            "--listen" => cfg.listen = next.clone(),
+            "--listen" => explicit_listen = Some(next.clone()),
+            "--bind" => bind_host = Some(next.clone()),
+            "--port" => bind_port = Some(next.clone()),
             "--state-dir" => cfg.state_dir = PathBuf::from(next),
             "--engine" => cfg.engine = next.clone(),
             "--container-bin" => cfg.container_bin = next.clone(),
             "--ssh-log" => cfg.ssh_log_path = PathBuf::from(next),
+            "--chat-port" | "--chat-bind" | "--heartbeat-seconds" => {}
             _ => return Err(format!("unknown run flag: {flag}")),
         }
         i += 2;
+    }
+    if let Some(listen) = explicit_listen {
+        cfg.listen = listen;
+    } else if bind_host.is_some() || bind_port.is_some() {
+        let host = bind_host.unwrap_or_else(|| "127.0.0.1".to_string());
+        let port = bind_port.unwrap_or_else(|| "9101".to_string());
+        cfg.listen = format!("{host}:{port}");
     }
     Ok(cfg)
 }
