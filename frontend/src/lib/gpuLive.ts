@@ -27,6 +27,8 @@ export interface GpuLive {
   usedGb: number | null
   /** total − max(booked, used), never below 0; null while either of the two is missing. */
   freeGb: number | null
+  /** True when the GPU shares the machine's unified system RAM (e.g. Apple Silicon, NVIDIA GB10) and has no separate VRAM pool. */
+  sharedMemory?: boolean
 }
 
 /** A tenth of a GB is as fine as the strip goes; rounding every number once keeps them adding up when read. */
@@ -78,7 +80,8 @@ export function readGpuLive(machine: Machine, gpus: readonly StatsGpu[], reporti
   const totalGb = reporting ? cardTotalGb(card?.memory_total_bytes ?? null) : null
   const usedGb = reporting ? tenthsOfGb(card?.memory_used_bytes ?? null) : null
   const booked = bookedGb(machine)
-  return { name, cards: Math.max(machine.gpu.length, gpus.length), bookedGb: booked, totalGb, usedGb, freeGb: freeGb(totalGb, usedGb, booked) }
+  const sharedMemory = machine.gpu[0]?.uses_system_memory === true && totalGb === null
+  return { name, cards: Math.max(machine.gpu.length, gpus.length), bookedGb: booked, totalGb, usedGb, freeGb: freeGb(totalGb, usedGb, booked), ...(sharedMemory ? { sharedMemory: true } : {}) }
 }
 
 /** "GPU RTX 5090 · 32 GB total · 2 GB booked · 30.2 GB used · 1.8 GB free"; the card's name and a dash for a machine that has not reported. */

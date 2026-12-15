@@ -17,6 +17,13 @@
   const silent = $derived(reply !== null && (needsHelperUpdate(reply) || reply.state === 'offline'))
   const note = $derived(gpu === null ? null : gpuNote(gpu))
   const shown = (gb: number | null): string => (gb === null ? UNKNOWN : gbText(gb))
+  const sharedRamText = $derived.by(() => {
+    const mem = reply?.stats?.memory
+    if (!mem || mem.total_bytes <= 0) return "Uses the machine's RAM. No separate VRAM."
+    const total = gbText(mem.total_bytes / 1024 ** 3)
+    const avail = gbText(Math.max(0, mem.total_bytes - mem.used_bytes) / 1024 ** 3)
+    return `Uses the machine's ${total} RAM (${avail} free right now). No separate VRAM.`
+  })
 </script>
 
 <div class="head">
@@ -41,14 +48,18 @@
 
 {#if gpu !== null}
   <div class="gpu" data-testid="gpu-strip">
-    <div class="gpu-title"><Icon path={CARD_ICONS.gpu} /><span class="strip nums">GPU {gpu.name}</span></div>
-    <div class="memory-grid" data-testid="gpu-memory-grid">
-      <div class="cell free"><span class="label">Free</span><strong class="nums">{shown(gpu.freeGb)}</strong></div>
-      <div class="cell"><span class="label">Total</span><strong class="nums">{shown(gpu.totalGb)}</strong></div>
-      <div class="cell"><span class="label">Booked</span><strong class="nums">{shown(gpu.bookedGb)}</strong></div>
-      <div class="cell"><span class="label">Used externally</span><strong class="nums">{shown(gpu.usedGb)}</strong></div>
-    </div>
-    {#if note !== null}<span class="gap" data-testid="gpu-note">{note}</span>{/if}
+    <div class="gpu-title"><Icon path={CARD_ICONS.gpu} /><span class="strip nums">GPU {gpu.name}</span>{#if gpu.sharedMemory}<span class="tag" data-testid="gpu-shared-badge">Shared memory</span>{/if}</div>
+    {#if gpu.sharedMemory}
+      <span class="shared-note" data-testid="gpu-shared-note">{sharedRamText}</span>
+    {:else}
+      <div class="memory-grid" data-testid="gpu-memory-grid">
+        <div class="cell free"><span class="label">Free</span><strong class="nums">{shown(gpu.freeGb)}</strong></div>
+        <div class="cell"><span class="label">Total</span><strong class="nums">{shown(gpu.totalGb)}</strong></div>
+        <div class="cell"><span class="label">Booked</span><strong class="nums">{shown(gpu.bookedGb)}</strong></div>
+        <div class="cell"><span class="label">Used externally</span><strong class="nums">{shown(gpu.usedGb)}</strong></div>
+      </div>
+      {#if note !== null}<span class="gap" data-testid="gpu-note">{note}</span>{/if}
+    {/if}
   </div>
 {/if}
 
@@ -70,6 +81,7 @@
   .cell strong { font-size: 14px; font-weight: 700; }
   .cell.free strong { color: var(--accent-mark); font-size: 18px; }
   .gap { font-family: var(--mono); font-size: 11px; color: var(--m50); }
+  .shared-note { font-size: 12.5px; color: var(--m60); }
   @media (max-width: 900px) { .gpu { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 420px) { .cell { padding: 6px 8px; } .cell strong { font-size: 13px; } .cell.free strong { font-size: 16px; } }
 </style>
