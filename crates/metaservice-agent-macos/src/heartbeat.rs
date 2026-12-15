@@ -2,7 +2,7 @@
 //! fixed cadence, so the panel sees the machine as online even before any
 //! operator action.
 
-use crate::darwin_stats::{read_cpu_brand, read_cpu_cores, read_total_ram_bytes};
+use crate::darwin_stats::{collect_stats, read_cpu_brand, read_cpu_cores, read_total_ram_bytes};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
@@ -26,19 +26,39 @@ pub fn self_build_sha256() -> Option<&'static str> {
 /// of silence, so the cadence must stay well under that).
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 
+/// Reads `(total_gb, free_gb)` for `/` via `/bin/df -k /`, clamped to `(>=1, >=0)`.
+fn read_root_disk_gb() -> (i64, i64) {
+    let Ok(out) = std::process::Command::new("/bin/df").args(["-k", "/"]).output() else {
+        return (1, 0);
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let Some(line) = text.lines().nth(1) else {
+        return (1, 0);
+    };
+    let cols: Vec<&str> = line.split_whitespace().collect();
+    let total_kb: i64 = cols.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let avail_kb: i64 = cols.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
+    ((total_kb / (1024 * 1024)).max(1), (avail_kb / (1024 * 1024)).max(0))
+}
+
 /// Builds the heartbeat body in the parent's strict `FactsReport` shape.
 pub fn heartbeat_body(agent_port: u16) -> serde_json::Value {
+    let stats = collect_stats();
+    let cpu_cores = (read_cpu_cores() as i64).max(1);
+    let ram_total_mb = ((read_total_ram_bytes() / (1024 * 1024)) as i64).max(1);
+    let free_ram_mb = (stats.memory.free_bytes / (1024 * 1024)) as i64;
+    let (disk_total_gb, free_disk_gb) = read_root_disk_gb();
     json!({
         "facts": {
             "os": "macos",
             "arch": std::env::consts::ARCH,
-            "cpu_cores": read_cpu_cores(),
+            "cpu_cores": cpu_cores,
             "cpu_model": read_cpu_brand(),
-            "ram_total_mb": read_total_ram_bytes() / (1024 * 1024),
-            "disk_total_gb": 0,
-            "free_ram_mb": 0,
-            "free_disk_gb": 0,
-            "gpu": [{"vendor": "Apple", "model": read_cpu_brand(), "architecture": "apple"}],
+            "ram_total_mb": ram_total_mb,
+            "disk_total_gb": disk_total_gb,
+            "free_ram_mb": free_ram_mb,
+            "free_disk_gb": free_disk_gb,
+            "gpu": [{"vendor": "Apple", "model": read_cpu_brand(), "architecture": "apple", "uses_system_memory": true}],
             "capabilities": {
                 "vm": true,
                 "container": true,
@@ -59,9 +79,7 @@ pub fn heartbeat_body(agent_port: u16) -> serde_json::Value {
     })
 }
 
-/// One heartbeat POST. Returns the HTTP status; `401/404` mean the parent
-/// does not recognise this helper yet (enrollment pending) - the caller keeps
-/// trying either way.
+/// One heartbeat POST. Returns the HTTP status and logs non-2xx rejections to stderr.
 pub async fn push(client: &reqwest::Client, parent_url: &str, token: &str, agent_port: u16) -> u16 {
     match client
         .post(format!("{parent_url}/v1/agents/heartbeat"))
@@ -71,8 +89,18 @@ pub async fn push(client: &reqwest::Client, parent_url: &str, token: &str, agent
         .send()
         .await
     {
-        Ok(answer) => answer.status().as_u16(),
-        Err(_) => 0,
+        Ok(answer) => {
+            let status = answer.status().as_u16();
+            if !(200..300).contains(&status) {
+                let text = answer.text().await.unwrap_or_default();
+                eprintln!("metaservice-agent: heartbeat rejected (HTTP {status}): {text}");
+            }
+            status
+        }
+        Err(err) => {
+            eprintln!("metaservice-agent: heartbeat error: {err}");
+            0
+        }
     }
 }
 
