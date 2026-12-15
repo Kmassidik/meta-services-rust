@@ -7,6 +7,7 @@ pub mod budget;
 pub mod config;
 pub mod darwin_stats;
 pub mod ext4_export;
+pub mod heartbeat;
 pub mod http;
 pub mod ledger;
 pub mod models;

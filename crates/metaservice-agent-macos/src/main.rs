@@ -43,12 +43,51 @@ async fn main() {
     }
 }
 
+/// The enroll record (`agent.json`) - the parent URL under either key:
+/// `parentUrl` (Rust enroll) or `root` (older enroll records).
+#[derive(Debug, Clone, serde::Deserialize)]
+struct ParentMeta {
+    #[serde(default, alias = "root")]
+    parent_url: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// The port this helper serves on (matches the launchd plist `--listen`).
+const AGENT_PORT: u16 = 9101;
+
 async fn run_server(cfg: RunConfig) -> Result<(), String> {
     let state_files = StateFiles::new(cfg.state_dir.clone());
     state_files.ensure_layout()?;
     state_files.write_pid()?;
     let token = state_files.read_or_create_token(&state_files.agent_token_path())?;
     let _cmd_token = state_files.read_or_create_token(&state_files.command_token_path())?;
+
+    // Heartbeat push: tell the parent we are alive every 15 s (the panel's
+    // online/offline marker keys off this). The parent URL comes from the
+    // enroll record (agent.json); without it the helper still serves locally.
+    let parent_url = state_files
+        .read_json::<ParentMeta>(&(cfg.state_dir.join("agent.json")))
+        .map(|meta| meta.parent_url)
+        .unwrap_or_default();
+    if !parent_url.is_empty() {
+        let client = reqwest::Client::new();
+        let beat_token = state_files
+            .read_or_create_token(&state_files.agent_token_path())
+            .unwrap_or_else(|e| panic!("agent token: {e}"));
+        let agent_port: u16 = cfg
+            .listen
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(9101);
+        tokio::spawn(metaservice_agent_macos::heartbeat::spawn_loop(
+            client,
+            parent_url,
+            beat_token,
+            agent_port,
+        ));
+    }
 
     let engine: Arc<dyn ContainerEngine> = if cfg.engine == SIMULATED_ENGINE {
         Arc::new(SimulatedEngine::new())
@@ -58,6 +97,7 @@ async fn run_server(cfg: RunConfig) -> Result<(), String> {
 
     let state = AppState::new(engine, state_files, token, cfg.ssh_log_path);
     let router = build_router(state);
+
     let listener = tokio::net::TcpListener::bind(&cfg.listen)
         .await
         .map_err(|e| format!("bind {}: {e}", cfg.listen))?;
