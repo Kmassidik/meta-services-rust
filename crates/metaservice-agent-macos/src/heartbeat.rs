@@ -51,12 +51,11 @@ pub fn heartbeat_body(agent_port: u16) -> serde_json::Value {
                 "security": true,
             },
             "problems": [],
-            "cpu_model": read_cpu_brand(),
+            "agent_version": env!("CARGO_PKG_VERSION"),
+            "agent_build": self_build_sha256(),
         },
         "workloads": [],
         "agent_port": agent_port,
-        "agent_version": env!("CARGO_PKG_VERSION"),
-        "agent_build": self_build_sha256(),
     })
 }
 
