@@ -120,7 +120,8 @@
               {:else}
                 <div class="bv-seg bv-{segment.kind}" class:bv-over={segment.over} style:grid-column="span {segment.span}">
                   <span class="bv-panes" aria-hidden="true">{#each range(segment.span) as _}<i></i>{/each}</span>
-                  {#if segment.kind === 'reserve' && segment.column === 0 && floor.number === 1}<span class="bv-label"><b>system</b><small>{gb(totals.reserveMiB)} kept free</small></span>{/if}
+                  {#if segment.kind === 'reserve' && segment.column === 0 && floor.number === 1}<span class="bv-label"><b>Host OS reserve</b><small>{gb(totals.reserveMiB)} kept free for OS</small></span>{/if}
+                  {#if segment.kind === 'reserve' && segment.column === 0 && floor.number > 1}<span class="bv-label"><small>Host OS reserve</small></span>{/if}
                   {#if segment.kind === 'vacant' && segment.span > 1}<span class="bv-label bv-quiet"><b>free</b></span>{/if}
                 </div>
               {/if}
