@@ -49,7 +49,7 @@ impl SshFileTailSource {
             Err(_) => {
                 if self.path == default_ssh_log_path() {
                     if let Ok(out) = std::process::Command::new("/usr/bin/log")
-                        .args(["show", "--predicate", "process == \"sshd\"", "--last", "1h", "--style", "syslog"])
+                        .args(["show", "--predicate", "process == \"sshd\"", "--last", "5m", "--style", "syslog"])
                         .output()
                     {
                         let text = String::from_utf8_lossy(&out.stdout);

@@ -600,8 +600,15 @@ async fn handle_security_events(
     if let Err(r) = require_auth(&state, &headers) {
         return r;
     }
-    match state.ssh_tail.read_since(q.cursor.as_deref()) {
-        Ok((cursor, events)) => {
+    let tail = state.ssh_tail.clone();
+    let cursor = q.cursor.clone();
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        tokio::task::spawn_blocking(move || tail.read_since(cursor.as_deref())),
+    )
+    .await;
+    match res {
+        Ok(Ok(Ok((cursor, events)))) => {
             let now = Utc::now();
             let mut pf = state.pf_ban.lock();
             for ev in &events {
@@ -611,7 +618,12 @@ async fn handle_security_events(
             }
             Json(SecurityEventsResponse { cursor, events }).into_response()
         }
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Ok(Ok(Err(e))) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        _ => Json(SecurityEventsResponse {
+            cursor: "offset:0".to_string(),
+            events: Vec::new(),
+        })
+        .into_response(),
     }
 }
 
