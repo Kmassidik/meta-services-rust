@@ -195,10 +195,12 @@ impl SecurityAuditService {
             });
             return;
         };
-        let Ok(entries) = answer
-            .json::<Vec<cve_match::OsvBatchEntry>>()
-            .await
-        else {
+        #[derive(serde::Deserialize)]
+        struct OsvBatchReply {
+            #[serde(default)]
+            results: Vec<cve_match::OsvBatchEntry>,
+        }
+        let Ok(reply) = answer.json::<OsvBatchReply>().await else {
             let _ = self.store.record(run_id, &ScanFinding {
                 machine: machine.to_owned(),
                 check: "cve_match".into(),
@@ -207,6 +209,7 @@ impl SecurityAuditService {
             });
             return;
         };
+        let entries = reply.results;
         let mut cve_total = 0usize;
         for (package, matches) in cve_match::parse_batch_reply(&entries, &matchable) {
             cve_total += matches.len();
