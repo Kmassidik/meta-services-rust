@@ -23,6 +23,11 @@ fi
 halt() {{
   [ "$owner" != systemd ] || systemctl --user stop {unit} >/dev/null 2>&1 || true
   [ ! -x ./stop.sh ] || sh ./stop.sh
+  if command -v lsof >/dev/null 2>&1; then
+    for orphan in $(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null); do
+      kill "$orphan" 2>/dev/null || true
+    done
+  fi
 }}
 launchd_start() {{
   uid=$(id -u); target="gui/$uid/{label}"; plist="$HOME/Library/LaunchAgents/{label}.plist"
