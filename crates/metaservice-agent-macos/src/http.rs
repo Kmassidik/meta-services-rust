@@ -137,7 +137,15 @@ async fn handle_stats(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
     if let Err(r) = require_auth(&state, &headers) {
         return r;
     }
-    Json(linux_shaped_stats()).into_response()
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::task::spawn_blocking(linux_shaped_stats),
+    )
+    .await;
+    match res {
+        Ok(Ok(body)) => Json(body).into_response(),
+        _ => err_resp(StatusCode::GATEWAY_TIMEOUT, "stats collection timed out"),
+    }
 }
 
 /// Builds stats in the Linux helper's shape (taken_at/measuring/uptime/cpu/memory/

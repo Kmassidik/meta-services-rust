@@ -82,10 +82,22 @@ pub fn heartbeat_body(agent_port: u16) -> serde_json::Value {
 
 /// One heartbeat POST. Returns the HTTP status and logs non-2xx rejections to stderr.
 pub async fn push(client: &reqwest::Client, parent_url: &str, token: &str, agent_port: u16) -> u16 {
+    let body = match tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || heartbeat_body(agent_port)),
+    )
+    .await
+    {
+        Ok(Ok(v)) => v,
+        _ => {
+            eprintln!("metaservice-agent: heartbeat facts timed out");
+            return 0;
+        }
+    };
     match client
         .post(format!("{parent_url}/v1/agents/heartbeat"))
         .bearer_auth(token)
-        .json(&heartbeat_body(agent_port))
+        .json(&body)
         .timeout(Duration::from_secs(15))
         .send()
         .await
