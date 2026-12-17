@@ -81,6 +81,22 @@ pub async fn os_packages(os: &str) -> Vec<InventoryPackage> {
     out
 }
 
+/// Directories skipped during lockfile discovery (build caches + macOS TCC-protected folders).
+const SKIP_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "Library",
+    "Pictures",
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Movies",
+    "Music",
+    "Photos",
+    "Applications",
+    "Public",
+];
+
 /// Walks `root` up to `depth` levels collecting `Cargo.lock` and `package-lock.json`.
 /// Sync on purpose: directory reads are cheap; async recursion needs boxing.
 fn lockfiles_under(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -93,7 +109,10 @@ fn lockfiles_under(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
         if name == "Cargo.lock" || name == "package-lock.json" {
             out.push(path);
-        } else if path.is_dir() && !name.starts_with('.') && name != "node_modules" && name != "target" {
+        } else if entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
+            && !name.starts_with('.')
+            && !SKIP_DIRS.contains(&name)
+        {
             lockfiles_under(&path, depth - 1, out);
         }
     }

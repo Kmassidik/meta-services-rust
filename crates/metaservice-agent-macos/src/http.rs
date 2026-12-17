@@ -437,7 +437,15 @@ async fn handle_inventory(State(state): State<Arc<AppState>>, headers: HeaderMap
     let roots: Vec<std::path::PathBuf> = std::env::var_os("HOME")
         .map(|home| vec![std::path::PathBuf::from(home)])
         .unwrap_or_default();
-    Json(agent_common::inventory::collect("macos", &roots).await).into_response()
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        agent_common::inventory::collect("macos", &roots),
+    )
+    .await
+    {
+        Ok(inv) => Json(inv).into_response(),
+        Err(_) => err_resp(StatusCode::GATEWAY_TIMEOUT, "inventory scan timed out"),
+    }
 }
 
 async fn handle_list_workloads(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
