@@ -612,11 +612,15 @@ async fn handle_security_events(
     let cursor = q.cursor.clone();
     let res = tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        tokio::task::spawn_blocking(move || tail.read_since(cursor.as_deref())),
+        tokio::task::spawn_blocking(move || {
+            let ev = tail.read_since(cursor.as_deref());
+            let baseline = read_macos_baseline();
+            (ev, baseline)
+        }),
     )
     .await;
     match res {
-        Ok(Ok(Ok((cursor, events)))) => {
+        Ok(Ok((Ok((cursor, events)), baseline))) => {
             let now = Utc::now();
             let mut pf = state.pf_ban.lock();
             for ev in &events {
@@ -624,15 +628,98 @@ async fn handle_security_events(
                     pf.record_failure(&ev.address, now);
                 }
             }
-            Json(SecurityEventsResponse { cursor, events }).into_response()
+            Json(serde_json::json!({
+                "cursor": cursor,
+                "reset": false,
+                "events": events,
+                "baseline": baseline,
+            }))
+            .into_response()
         }
-        Ok(Ok(Err(e))) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-        _ => Json(SecurityEventsResponse {
-            cursor: "offset:0".to_string(),
-            events: Vec::new(),
-        })
+        Ok(Ok((Err(e), _))) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        _ => Json(serde_json::json!({
+            "cursor": "offset:0",
+            "reset": false,
+            "events": [],
+            "baseline": read_macos_baseline(),
+        }))
         .into_response(),
     }
+}
+
+/// Reads macOS security baseline posture without sudo or blocking network calls.
+fn read_macos_baseline() -> serde_json::Value {
+    let password_login = read_sshd_password_login();
+    let firewall = std::process::Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw")
+        .arg("--getglobalstate")
+        .output()
+        .ok()
+        .and_then(|o| {
+            let text = String::from_utf8_lossy(&o.stdout).to_lowercase();
+            if text.contains("enabled") {
+                Some(true)
+            } else if text.contains("disabled") {
+                Some(false)
+            } else {
+                None
+            }
+        });
+    let auto_updates = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "/Library/Preferences/com.apple.SoftwareUpdate", "AutomaticCheckEnabled"])
+        .output()
+        .ok()
+        .and_then(|o| match String::from_utf8_lossy(&o.stdout).trim() {
+            "1" | "true" => Some(true),
+            "0" | "false" => Some(false),
+            _ => None,
+        });
+    let pending_updates = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "/Library/Preferences/com.apple.SoftwareUpdate", "LastRecommendedUpdatesAvailable"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok());
+    let starts_after_reboot = std::env::var("HOME")
+        .ok()
+        .map(|h| std::path::Path::new(&format!("{h}/Library/LaunchAgents/io.metaservice.agent.plist")).exists());
+    let ban_tool = if std::path::Path::new("/sbin/pfctl").exists() {
+        "running"
+    } else {
+        "not_available"
+    };
+    serde_json::json!({
+        "password_login": password_login,
+        "ban_tool": ban_tool,
+        "firewall": firewall,
+        "auto_updates": auto_updates,
+        "starts_after_reboot": starts_after_reboot,
+        "pending_updates": pending_updates,
+    })
+}
+
+fn read_sshd_password_login() -> Option<bool> {
+    let mut files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/etc/ssh/sshd_config.d") {
+        let mut dropins: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        dropins.sort();
+        files.extend(dropins);
+    }
+    files.push(std::path::PathBuf::from("/etc/ssh/sshd_config"));
+    for path in files {
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let mut parts = trimmed.split_whitespace();
+            let Some(key) = parts.next() else { continue };
+            let Some(val) = parts.next() else { continue };
+            if key.eq_ignore_ascii_case("PasswordAuthentication") {
+                return Some(val.eq_ignore_ascii_case("yes"));
+            }
+        }
+    }
+    None
 }
 
 #[derive(Deserialize)]
