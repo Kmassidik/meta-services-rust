@@ -189,8 +189,20 @@ pub async fn collect(os: &str, roots: &[PathBuf]) -> Inventory {
             continue;
         }
         scanned_roots.push(root.display().to_string());
-        let mut found = Vec::new();
-        lockfiles_under(root, SEARCH_DEPTH, &mut found);
+        let root_owned = root.clone();
+        let found = match tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::task::spawn_blocking(move || {
+                let mut found = Vec::new();
+                lockfiles_under(&root_owned, SEARCH_DEPTH, &mut found);
+                found
+            }),
+        )
+        .await
+        {
+            Ok(Ok(paths)) => paths,
+            _ => Vec::new(),
+        };
         for path in found {
             let Ok(content) = tokio::fs::read_to_string(&path).await else { continue };
             parse_lock_file(&path, &content, &mut rows);

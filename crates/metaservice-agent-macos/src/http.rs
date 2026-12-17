@@ -884,6 +884,7 @@ async fn handle_workload_terminal(
 async fn terminal_pty_session(mut socket: WebSocket, workload: Option<String>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut cmd = tokio::process::Command::new("/usr/bin/script");
+    cmd.env("TERM", "xterm-256color");
     cmd.args(["-q", "/dev/null"]);
     if let Some(id) = workload {
         cmd.args(["/usr/local/bin/container", "exec", "-it", &id, "/bin/sh"]);
@@ -915,12 +916,17 @@ async fn terminal_pty_session(mut socket: WebSocket, workload: Option<String>) {
             }
             msg = socket.recv() => {
                 match msg {
-                    Some(Ok(Message::Text(t))) => {
-                        if stdin.write_all(t.as_bytes()).await.is_err() { break; }
-                    }
+                    // Text frames from metaservice-root are control JSON (`{"resize":[cols,rows]}`), never shell input.
+                    Some(Ok(Message::Text(_))) => {}
                     Some(Ok(Message::Binary(b))) => {
-                        if stdin.write_all(&b).await.is_err() { break; }
+                        if stdin.write_all(&b).await.is_err() || stdin.flush().await.is_err() {
+                            break;
+                        }
                     }
+                    Some(Ok(Message::Ping(p))) => {
+                        let _ = socket.send(Message::Pong(p)).await;
+                    }
+                    Some(Ok(Message::Pong(_))) => {}
                     _ => break,
                 }
             }
