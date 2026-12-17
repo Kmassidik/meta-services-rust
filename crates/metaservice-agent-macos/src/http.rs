@@ -885,6 +885,9 @@ async fn terminal_pty_session(mut socket: WebSocket, workload: Option<String>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut cmd = tokio::process::Command::new("/usr/bin/script");
     cmd.env("TERM", "xterm-256color");
+    if let Some(home) = std::env::var_os("HOME") {
+        cmd.current_dir(home);
+    }
     cmd.args(["-q", "/dev/null"]);
     if let Some(id) = workload {
         cmd.args(["/usr/local/bin/container", "exec", "-it", &id, "/bin/sh"]);
